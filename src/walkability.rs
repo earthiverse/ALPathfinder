@@ -1,5 +1,5 @@
 use spade::handles::{FixedFaceHandle, InnerTag};
-use spade::{Point2, Triangulation};
+use spade::{Intersection, LineIntersectionIterator, Point2, Triangulation};
 
 use crate::SafeWalkPoint;
 use crate::state::{CDT, PathfinderState};
@@ -31,6 +31,59 @@ pub(crate) fn is_walkable_grid(grid: &CDT, x: f32, y: f32) -> bool {
         spade::PositionInTriangulation::OutsideOfConvexHull(_) => false,
         spade::PositionInTriangulation::NoTriangulation => false,
     }
+}
+
+pub(crate) fn can_walk_segment_on_grid(grid: &CDT, p1: Point2<f32>, p2: Point2<f32>) -> bool {
+    if p1 == p2 {
+        return is_walkable_grid(grid, p1.x, p1.y);
+    }
+
+    if !is_walkable_grid(grid, p1.x, p1.y) || !is_walkable_grid(grid, p2.x, p2.y) {
+        return false;
+    }
+
+    for intersection in LineIntersectionIterator::new(grid, p1, p2) {
+        match intersection {
+            Intersection::EdgeOverlap(edge) => {
+                if !edge.as_undirected().data().data().reachable {
+                    return false;
+                }
+            }
+            Intersection::EdgeIntersection(edge) => {
+                let undirected = edge.as_undirected();
+                let data = undirected.data();
+                if !data.data().reachable {
+                    return false;
+                }
+
+                if edge.side_query(p1).is_on_line() {
+                    // Starting on a boundary edge: only the face entered toward p2 must be walkable.
+                    if !edge
+                        .face()
+                        .as_inner()
+                        .is_some_and(|f| is_walkable_face_handle(grid, f.fix()))
+                    {
+                        return false;
+                    }
+                } else if edge.side_query(p2).is_on_line() {
+                    // Ending on a boundary edge: only the face traversed from p1 must be walkable.
+                    if !edge
+                        .rev()
+                        .face()
+                        .as_inner()
+                        .is_some_and(|f| is_walkable_face_handle(grid, f.fix()))
+                    {
+                        return false;
+                    }
+                } else if data.is_constraint_edge() {
+                    return false;
+                }
+            }
+            Intersection::VertexIntersection(_) => {}
+        }
+    }
+
+    true
 }
 
 impl PathfinderState {
@@ -84,36 +137,11 @@ impl PathfinderState {
             return true;
         }
 
-        if x1 == x2 && y1 == y2 {
-            return is_walkable_grid(grid, x1 as f32, y1 as f32);
-        }
-
-        let p1 = Point2::new(x1 as f32, y1 as f32);
-        let p2 = Point2::new(x2 as f32, y2 as f32);
-
-        if grid.intersects_constraint(p1, p2) {
-            return false;
-        }
-
-        // TODO: intersects_constraint doesn't always catch everything
-        let dx = (x2 - x1) as f32;
-        let dy = (y2 - y1) as f32;
-        let dist = (dx * dx + dy * dy).sqrt();
-
-        let step_size = 4.0;
-        if dist > 0.0 {
-            let steps = (dist / step_size).ceil() as usize;
-            for i in 0..=steps {
-                let t = (i as f32) / (steps as f32);
-                let x = x1 as f32 + t * dx;
-                let y = y1 as f32 + t * dy;
-                if !is_walkable_grid(grid, x, y) {
-                    return false;
-                }
-            }
-        }
-
-        true
+        can_walk_segment_on_grid(
+            grid,
+            Point2::new(x1 as f32, y1 as f32),
+            Point2::new(x2 as f32, y2 as f32),
+        )
     }
 
     pub(crate) fn can_walk_path(
