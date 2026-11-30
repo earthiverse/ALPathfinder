@@ -11,6 +11,7 @@ mod pathfinding;
 mod prepare;
 mod state;
 mod walkability;
+mod within;
 
 use crate::state::{CheatPath, PathfinderState, STATE, read_state_with_topology};
 
