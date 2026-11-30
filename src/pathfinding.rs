@@ -2,8 +2,11 @@ use petgraph::algo::astar;
 use petgraph::graph::{Graph, NodeIndex};
 use petgraph::visit::{EdgeFiltered, EdgeRef};
 use rustc_hash::FxHashSet;
+use spade::handles::FixedVertexHandle;
+use spade::{FloatTriangulation, Point2, PositionInTriangulation, Triangulation};
 
 use crate::state::{BANK_PENALTY, Edge, Node, PathfinderState};
+use crate::walkability::is_walkable_face_handle;
 use crate::{PathNode, PathOptions};
 
 #[inline]
@@ -50,6 +53,10 @@ impl PathfinderState {
         x: f32,
         y: f32,
     ) -> Option<NodeIndex> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+
         let target_map_id = *self.map_indices.get(map_name)?;
         let nodes_for_map = self.map_nodes.get(target_map_id)?;
         if nodes_for_map.is_empty() {
@@ -57,34 +64,103 @@ impl PathfinderState {
         }
         let grid = self.grid_by_id(target_map_id)?;
 
-        let mut candidates: Vec<(NodeIndex, f32)> = nodes_for_map
-            .iter()
-            .map(|&idx| {
-                let node = &self.graph[idx];
-                let dx = node.point.x - x;
-                let dy = node.point.y - y;
-                (idx, dx * dx + dy * dy)
-            })
-            .collect();
+        let tx = x.trunc();
+        let ty = y.trunc();
+        let tx_i32 = tx as i32;
+        let ty_i32 = ty as i32;
+        let query_point = Point2::new(x, y);
 
-        candidates
-            .sort_unstable_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(Point2::new(tx, ty))
+        {
+            PositionInTriangulation::OnVertex(v) => [Some(v), None, None],
+            PositionInTriangulation::OnEdge(edge) => {
+                if !grid
+                    .undirected_edge(edge.as_undirected())
+                    .data()
+                    .data()
+                    .reachable
+                {
+                    return None;
+                }
+                let e = grid.directed_edge(edge);
+                [Some(e.from().fix()), Some(e.to().fix()), None]
+            }
+            PositionInTriangulation::OnFace(face) => {
+                if !is_walkable_face_handle(grid, face) {
+                    return None;
+                }
+                let verts = grid.face(face).vertices();
+                [
+                    Some(verts[0].fix()),
+                    Some(verts[1].fix()),
+                    Some(verts[2].fix()),
+                ]
+            }
+            PositionInTriangulation::OutsideOfConvexHull(_)
+            | PositionInTriangulation::NoTriangulation => return None,
+        };
 
-        for (node_index, _dist) in candidates {
-            let node = &self.graph[node_index];
+        let try_candidate = |best: &mut Option<(NodeIndex, f32)>,
+                             node_index: NodeIndex,
+                             pos: Point2<f32>| {
+            let dx = pos.x - x;
+            let dy = pos.y - y;
+            let dist_sq = dx * dx + dy * dy;
+            if best.is_some_and(|(_, best_d2)| dist_sq >= best_d2) {
+                return;
+            }
             if self.can_walk_path_on_grid(
                 grid,
                 map_name,
-                node.point.x.trunc() as i32,
-                node.point.y.trunc() as i32,
-                x.trunc() as i32,
-                y.trunc() as i32,
+                pos.x.trunc() as i32,
+                pos.y.trunc() as i32,
+                tx_i32,
+                ty_i32,
             ) {
-                return Some(node_index);
+                *best = Some((node_index, dist_sq));
             }
+        };
+
+        let mut best: Option<(NodeIndex, f32)> = None;
+        for v_handle in local_vertices.into_iter().flatten() {
+            let v = grid.vertex(v_handle);
+            try_candidate(&mut best, v.data().node_index, v.position());
         }
 
-        None
+        if let Some((best_idx, best_d2)) = best {
+            if best_d2 == 0.0 {
+                return Some(best_idx);
+            }
+
+            for v in grid.get_vertices_in_circle(query_point, best_d2) {
+                try_candidate(&mut best, v.data().node_index, v.position());
+            }
+
+            let cur_d2 = best.unwrap().1;
+            let has_closer_cheat_endpoint = self.cheat_paths.iter().any(|cp| {
+                cp.map == map_name && {
+                    let d1 = (cp.x1 - x) * (cp.x1 - x) + (cp.y1 - y) * (cp.y1 - y);
+                    let d2 = (cp.x2 - x) * (cp.x2 - x) + (cp.y2 - y) * (cp.y2 - y);
+                    d1 < cur_d2 || d2 < cur_d2
+                }
+            });
+
+            if has_closer_cheat_endpoint {
+                // Cheat path endpoints live in map_nodes rather than the CDT.
+                for &idx in nodes_for_map {
+                    try_candidate(&mut best, idx, self.graph[idx].point);
+                }
+            }
+
+            return best.map(|(idx, _)| idx);
+        }
+
+        // Fallback if none of the local vertices are directly walkable
+        for &idx in nodes_for_map {
+            try_candidate(&mut best, idx, self.graph[idx].point);
+        }
+
+        best.map(|(idx, _)| idx)
     }
 
     pub(crate) fn get_path_nodes(
@@ -291,26 +367,33 @@ pub(crate) fn simplify_path(state: &PathfinderState, path: &[PathNode]) -> Vec<P
         // Find the furthest node we can walk to directly from simplified's last node
         let from_node = simplified.last().unwrap();
 
+        let mut walk_end = i;
+        while walk_end + 1 < path.len()
+            && path[walk_end + 1].method == "move"
+            && path[walk_end + 1].map == from_node.map
+        {
+            walk_end += 1;
+        }
+
         let mut furthest = i + 1;
-        for j in (i + 2..path.len()).rev() {
-            let to_node = &path[j];
-
-            // Only simplify walk sequences; never skip across doors, town warps, etc.
-            if !path[i + 1..=j].iter().all(|n| n.method == "move") {
-                continue;
-            }
-
-            if from_node.map == to_node.map
-                && state.can_walk_path(
+        if walk_end > i + 1
+            && let Some(grid) = state.grid_by_name(&from_node.map)
+        {
+            let from_x = from_node.x as i32;
+            let from_y = from_node.y as i32;
+            for j in (i + 2..=walk_end).rev() {
+                let to_node = &path[j];
+                if state.can_walk_path_on_grid(
+                    grid,
                     &from_node.map,
-                    from_node.x as i32,
-                    from_node.y as i32,
+                    from_x,
+                    from_y,
                     to_node.x as i32,
                     to_node.y as i32,
-                )
-            {
-                furthest = j;
-                break;
+                ) {
+                    furthest = j;
+                    break;
+                }
             }
         }
 
