@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_wasm_bindgen::from_value;
 use spade::handles::{FixedDirectedEdgeHandle, FixedVertexHandle};
 use spade::{
-    ConstrainedDelaunayTriangulation, FloatTriangulation, Point2, Triangulation,
+    ConstrainedDelaunayTriangulation, FloatTriangulation, HasPosition, Point2, Triangulation,
 };
 use std::collections::{HashMap, VecDeque};
 use std::mem;
@@ -109,7 +109,22 @@ pub struct PathNode {
     pub key: Option<String>,
 }
 
-type CDT = ConstrainedDelaunayTriangulation<Point2<f32>, (), EdgeData>;
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CdtVertex {
+    point: Point2<f32>,
+    node_index: NodeIndex,
+}
+
+impl HasPosition for CdtVertex {
+    type Scalar = f32;
+
+    #[inline]
+    fn position(&self) -> Point2<f32> {
+        self.point
+    }
+}
+
+type CDT = ConstrainedDelaunayTriangulation<CdtVertex, (), EdgeData>;
 
 #[derive(Debug, Clone, Default)]
 struct EdgeData {
@@ -437,8 +452,8 @@ impl PathfinderState {
             let _ = triangulation.add_constraint_edges(
                 path.into_iter().map(|point| {
                     let point = Point2::new(point.x as f32, point.y as f32);
-                    let _ = self.get_or_add_node(Node { map_id, point });
-                    point
+                    let node_index = self.get_or_add_node(Node { map_id, point });
+                    CdtVertex { point, node_index }
                 }),
                 true,
             );
@@ -450,8 +465,11 @@ impl PathfinderState {
             .iter()
             .map(|&[x, y]| {
                 let point = Point2 { x, y };
-                let _ = self.get_or_add_node(Node { map_id, point });
-                triangulation.insert(point).ok().unwrap()
+                let node_index = self.get_or_add_node(Node { map_id, point });
+                triangulation
+                    .insert(CdtVertex { point, node_index })
+                    .ok()
+                    .unwrap()
             })
             .collect();
 
@@ -513,23 +531,15 @@ impl PathfinderState {
                 Edge::DOOR(door.spawn_to)
             };
             for n in nearby {
-                let n_index = *self
-                    .node_map
-                    .get(&Node {
-                        map_id,
-                        point: n.position(),
-                    })
-                    .unwrap();
-
                 self.graph
-                    .add_edge(n_index, destination_node_index, edge.clone());
+                    .add_edge(n.data().node_index, destination_node_index, edge.clone());
             }
 
             for point in points {
-                let index = self.get_or_add_node(Node { map_id, point });
-                let _ = triangulation.insert(point);
+                let node_index = self.get_or_add_node(Node { map_id, point });
+                let _ = triangulation.insert(CdtVertex { point, node_index });
                 self.graph
-                    .add_edge(index, destination_node_index, edge.clone());
+                    .add_edge(node_index, destination_node_index, edge.clone());
             }
         }
 
@@ -573,8 +583,8 @@ impl PathfinderState {
                     .chain(npc.positions.iter().flat_map(|ps| ps.iter()))
                 {
                     let point = Point2 { x, y };
-                    let _ = self.get_or_add_node(Node { map_id, point });
-                    let _ = triangulation.insert(point);
+                    let node_index = self.get_or_add_node(Node { map_id, point });
+                    let _ = triangulation.insert(CdtVertex { point, node_index });
 
                     for &(dest_id, _, _) in &destination_nodes {
                         self.add_map_exit(
@@ -588,13 +598,7 @@ impl PathfinderState {
                     }
 
                     for n in triangulation.get_vertices_in_circle(point, TRANSPORT_RADIUS_SQUARED) {
-                        let n_index = *self
-                            .node_map
-                            .get(&Node {
-                                map_id,
-                                point: n.position(),
-                            })
-                            .unwrap();
+                        let n_index = n.data().node_index;
                         for &(_, destination_node, spawn) in &destination_nodes {
                             self.graph.add_edge(
                                 n_index,
@@ -606,20 +610,6 @@ impl PathfinderState {
                 }
             }
         }
-
-        // Precompute vertex handle to NodeIndex mapping before moving triangulation into state.grids
-        let vertex_node_indices: Vec<NodeIndex> = {
-            let mut indices = vec![NodeIndex::new(0); triangulation.num_vertices()];
-            for v in triangulation.vertices() {
-                if let Some(&idx) = self.node_map.get(&Node {
-                    map_id,
-                    point: v.position(),
-                }) {
-                    indices[v.fix().index()] = idx;
-                }
-            }
-            indices
-        };
 
         // Add leave logic (leaving sends you to spawn 0 on main)
         if map_name == "jail" || map_name == "cyberland" {
@@ -637,19 +627,21 @@ impl PathfinderState {
                     cost: 0.812,
                 },
             );
-            for vertice in triangulation.vertices() {
-                let node_index = vertex_node_indices[vertice.fix().index()];
-                self.graph
-                    .add_edge(node_index, destination_node_index, Edge::LEAVE(0));
+            for vertex in triangulation.vertices() {
+                self.graph.add_edge(
+                    vertex.data().node_index,
+                    destination_node_index,
+                    Edge::LEAVE(0),
+                );
             }
         }
 
         // Add edges to town spawn
-        let town_spawn_index = vertex_node_indices[spawns.get(0)?.index()];
+        let town_spawn_index = triangulation.vertex(*spawns.get(0)?).data().node_index;
         let secondary_spawn_indices: Vec<NodeIndex> = spawns
             .iter()
             .skip(1)
-            .map(|s| vertex_node_indices[s.index()])
+            .map(|&s| triangulation.vertex(s).data().node_index)
             .collect();
         self.map_town_spawns[map_id] = Some(town_spawn_index);
 
@@ -698,8 +690,8 @@ impl PathfinderState {
 
             let [p1, p2] = edge.vertices();
 
-            let p1_index = vertex_node_indices[p1.fix().index()];
-            let p2_index = vertex_node_indices[p2.fix().index()];
+            let p1_index = p1.data().node_index;
+            let p2_index = p2.data().node_index;
 
             let pos1 = p1.position();
             let pos2 = p2.position();
