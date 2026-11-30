@@ -1,21 +1,26 @@
+use spade::handles::{FixedFaceHandle, InnerTag};
 use spade::{Point2, Triangulation};
 
 use crate::SafeWalkPoint;
 use crate::state::{CDT, PathfinderState};
 
 #[inline]
+pub(crate) fn is_walkable_face_handle(grid: &CDT, face: FixedFaceHandle<InnerTag>) -> bool {
+    // Wall boundary edges are marked reachable during flood fill; require a non-constraint
+    // reachable edge so triangles inside a wall polygon are not treated as walkable.
+    grid.face(face).adjacent_edges().iter().any(|e| {
+        let edge = grid.undirected_edge(e.fix().as_undirected());
+        let data = edge.data();
+        !data.is_constraint_edge() && data.data().reachable
+    })
+}
+
+#[inline]
 pub(crate) fn is_walkable_grid(grid: &CDT, x: f32, y: f32) -> bool {
     let point = Point2::new(x, y);
 
     match grid.locate(point) {
-        spade::PositionInTriangulation::OnFace(face) => {
-            grid.face(face).adjacent_edges().iter().any(|e| {
-                grid.undirected_edge(e.fix().as_undirected())
-                    .data()
-                    .data()
-                    .reachable
-            })
-        }
+        spade::PositionInTriangulation::OnFace(face) => is_walkable_face_handle(grid, face),
         spade::PositionInTriangulation::OnEdge(edge) => {
             grid.undirected_edge(edge.as_undirected())
                 .data()
