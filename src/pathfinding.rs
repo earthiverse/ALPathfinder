@@ -9,6 +9,8 @@ use crate::state::{BANK_PENALTY, Edge, Node, PathfinderState};
 use crate::walkability::is_walkable_face_handle;
 use crate::{PathNode, PathOptions};
 
+pub(crate) const TOWN_WARP_COST: f32 = 3.812;
+
 #[inline]
 pub(crate) fn get_edge_cost(
     weight: &Edge,
@@ -22,7 +24,7 @@ pub(crate) fn get_edge_cost(
     match weight {
         Edge::WALK(dist) => *dist / base_speed,
         Edge::TRANSPORT(_) => 3.2,
-        Edge::TOWN => 3.812,
+        Edge::TOWN => TOWN_WARP_COST,
         Edge::DOOR(_) => {
             let mut cost = 0.812;
             if start_or_end_is_bank {
@@ -163,6 +165,59 @@ impl PathfinderState {
         best.map(|(idx, _)| idx)
     }
 
+    pub(crate) fn is_map_reachable(&self, start_map_id: usize, end_map_id: usize) -> bool {
+        if start_map_id == end_map_id {
+            return true;
+        }
+        let map_count = self.map_names.len();
+        start_map_id < map_count
+            && end_map_id < map_count
+            && !self.map_distances[start_map_id * map_count + end_map_id].is_infinite()
+    }
+
+    pub(crate) fn build_avoided_map_vec(&self, avoid_maps: &[String]) -> Vec<bool> {
+        let avoided_map_name_set: FxHashSet<&str> = avoid_maps.iter().map(String::as_str).collect();
+        self.map_names
+            .iter()
+            .map(|name| avoided_map_name_set.contains(name.as_str()))
+            .collect()
+    }
+
+    pub(crate) fn cross_map_heuristic(
+        &self,
+        current_map_id: usize,
+        current_point: Point2<f32>,
+        goal_map_id: usize,
+        base_speed: f32,
+    ) -> f32 {
+        let map_count = self.map_names.len();
+        let mut min_h = f32::MAX;
+        if let Some(exits) = self.map_exits.get(current_map_id) {
+            for exit in exits {
+                if exit.target_map_id < map_count && goal_map_id < map_count {
+                    let rem = self.map_distances[exit.target_map_id * map_count + goal_map_id];
+                    if !rem.is_infinite() {
+                        let dx = exit.point.x - current_point.x;
+                        let dy = exit.point.y - current_point.y;
+                        let h = (dx * dx + dy * dy).sqrt() / base_speed + exit.cost + rem;
+                        if h < min_h {
+                            min_h = h;
+                        }
+                    }
+                }
+            }
+        }
+
+        if min_h < f32::MAX {
+            min_h
+        } else if current_map_id < map_count && goal_map_id < map_count {
+            let d = self.map_distances[current_map_id * map_count + goal_map_id];
+            if d.is_infinite() { 0.0 } else { d }
+        } else {
+            0.0
+        }
+    }
+
     pub(crate) fn get_path_nodes(
         &self,
         map_from_name: &str,
@@ -185,10 +240,26 @@ impl PathfinderState {
             return None;
         }
 
+        if let Some(radius) = options.and_then(|o| o.get_within)
+            && radius.is_finite()
+            && radius > 0.0
+        {
+            return self.get_path_within(
+                map_from_name,
+                x_from,
+                y_from,
+                map_to_name,
+                x_to,
+                y_to,
+                radius,
+                base_speed,
+                avoid_maps,
+            );
+        }
+
         let direct_dist_sq = (x_to - x_from) * (x_to - x_from) + (y_to - y_from) * (y_to - y_from);
-        let town_warp_cost = 3.812;
         let walk_faster_than_town =
-            direct_dist_sq < (town_warp_cost * base_speed) * (town_warp_cost * base_speed);
+            direct_dist_sq < (TOWN_WARP_COST * base_speed) * (TOWN_WARP_COST * base_speed);
 
         if map_from_name == map_to_name
             && walk_faster_than_town
@@ -219,26 +290,14 @@ impl PathfinderState {
         let start_map_id = *self.map_indices.get(map_from_name)?;
         let end_map_id = *self.map_indices.get(map_to_name)?;
 
-        let map_count = self.map_names.len();
-        let direct_map_dist = if start_map_id < map_count && end_map_id < map_count {
-            self.map_distances[start_map_id * map_count + end_map_id]
-        } else {
-            f32::INFINITY
-        };
-
-        if start_map_id != end_map_id && direct_map_dist.is_infinite() {
+        if !self.is_map_reachable(start_map_id, end_map_id) {
             return None;
         }
 
         let start_or_end_is_bank = self.map_is_bank[start_map_id] || self.map_is_bank[end_map_id];
         let graph = &self.graph;
 
-        let avoided_map_name_set: FxHashSet<&str> = avoid_maps.iter().map(String::as_str).collect();
-        let avoided_map_vec: Vec<bool> = self
-            .map_names
-            .iter()
-            .map(|name| avoided_map_name_set.contains(name.as_str()))
-            .collect();
+        let avoided_map_vec = self.build_avoided_map_vec(avoid_maps);
 
         // Reject every transition *into* an avoided map
         let search_graph = EdgeFiltered::from_fn(graph, |edge| {
@@ -269,35 +328,7 @@ impl PathfinderState {
                 return (dx * dx + dy * dy).sqrt() / base_speed;
             }
 
-            let mut min_h = f32::MAX;
-            if let Some(exits) = self.map_exits.get(current.map_id) {
-                for exit in exits {
-                    if exit.target_map_id < map_count && goal.map_id < map_count {
-                        let rem = self.map_distances[exit.target_map_id * map_count + goal.map_id];
-                        if !rem.is_infinite() {
-                            let dx = exit.point.x - current.point.x;
-                            let dy = exit.point.y - current.point.y;
-                            let h = (dx * dx + dy * dy).sqrt() / base_speed + exit.cost + rem;
-                            if h < min_h {
-                                min_h = h;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if min_h < f32::MAX {
-                min_h
-            } else if current.map_id < map_count && goal.map_id < map_count {
-                let d = self.map_distances[current.map_id * map_count + goal.map_id];
-                if d.is_infinite() {
-                    0.0
-                } else {
-                    d
-                }
-            } else {
-                0.0
-            }
+            self.cross_map_heuristic(current.map_id, current.point, goal.map_id, base_speed)
         };
 
         // A* pathfinding from start_node
@@ -317,7 +348,7 @@ impl PathfinderState {
             if town_spawn != start_node {
                 let walk_cost = best_result.as_ref().map(|(cost, _)| *cost).unwrap_or(f32::MAX);
 
-                if town_warp_cost < walk_cost {
+                if TOWN_WARP_COST < walk_cost {
                     if let Some((from_town_cost, mut town_path)) = astar(
                         &search_graph,
                         town_spawn,
@@ -325,10 +356,10 @@ impl PathfinderState {
                         edge_cost_fn,
                         heuristic_fn,
                     ) {
-                        if town_warp_cost + from_town_cost < walk_cost {
+                        if TOWN_WARP_COST + from_town_cost < walk_cost {
                             let mut full_path = vec![start_node];
                             full_path.append(&mut town_path);
-                            best_result = Some((town_warp_cost + from_town_cost, full_path));
+                            best_result = Some((TOWN_WARP_COST + from_town_cost, full_path));
                             town_warp_first = true;
                         }
                     }
