@@ -54,6 +54,8 @@ export interface PathOptions {
   speed?: number;
   /** Maps that this path may not enter, pass through, or end on. */
   avoidMaps?: MapKey[];
+  /** Stop once within this Euclidean distance of the target (even if the exact destination is unwalkable). */
+  getWithin?: number;
 }
 
 export function getPath(
@@ -84,6 +86,8 @@ pub struct PathOptions {
     pub speed: Option<f32>,
     #[serde(default, rename = "avoidMaps")]
     pub avoid_maps: Option<Vec<String>>,
+    #[serde(default, rename = "getWithin")]
+    pub get_within: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -210,7 +214,7 @@ pub fn get_path(
         } else if let Some(s) = v.as_f64() {
             Some(PathOptions {
                 speed: Some(s as f32),
-                avoid_maps: None,
+                ..Default::default()
             })
         } else {
             from_value(v).ok()
