@@ -1,5 +1,4 @@
 use clipper2_rust::{ClipType, Clipper64, FillRule, PathType, Paths64, Point};
-use once_cell::sync::Lazy;
 use petgraph::algo::astar;
 use petgraph::graph::{Graph, NodeIndex};
 use petgraph::visit::{EdgeFiltered, EdgeRef};
@@ -12,7 +11,7 @@ use spade::{
 };
 use std::collections::{HashMap, VecDeque};
 use std::mem;
-use std::sync::RwLock;
+use std::sync::{LazyLock, RwLock};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::JsValue;
 
@@ -110,12 +109,6 @@ pub struct PathNode {
     pub key: Option<String>,
 }
 
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_namespace = console)]
-    fn log(s: &str);
-}
-
 type CDT = ConstrainedDelaunayTriangulation<Point2<f32>, (), EdgeData>;
 
 #[derive(Debug, Clone, Default)]
@@ -166,7 +159,7 @@ struct CheatPath {
     y2: f32,
 }
 
-static CHEAT_PATHS: Lazy<RwLock<Vec<CheatPath>>> = Lazy::new(|| RwLock::new(Vec::new()));
+static CHEAT_PATHS: RwLock<Vec<CheatPath>> = RwLock::new(Vec::new());
 
 #[wasm_bindgen(js_name = addCheatPath, skip_typescript)]
 pub fn add_cheat_path(map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
@@ -189,7 +182,7 @@ struct MapExit {
 
 static MAP_NAMES: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
-static GRAPH: Lazy<RwLock<Graph<Node, Edge>>> = Lazy::new(|| RwLock::new(Graph::new()));
+static GRAPH: LazyLock<RwLock<Graph<Node, Edge>>> = LazyLock::new(|| RwLock::new(Graph::new()));
 
 static MAP_INDICES: RwLock<FxHashMap<String, usize>> =
     RwLock::new(HashMap::with_hasher(FxBuildHasher));
@@ -600,7 +593,7 @@ pub fn prepare_map(g: &GData, map_name: &String) -> Option<()> {
             }
 
             // Add transporter links to other maps
-            if let &Some([x, y]) = &npc.position {
+            if let Some([x, y]) = npc.position {
                 let point = Point2 { x, y };
                 let _ = get_or_add_node(Node {
                     map_id,
@@ -821,9 +814,9 @@ pub fn prepare_map(g: &GData, map_name: &String) -> Option<()> {
 }
 
 #[wasm_bindgen(skip_typescript)]
-pub fn prepare(g_js: JsValue, exclude_maps: Option<JsValue>) {
+pub fn prepare(g_js: JsValue, exclude_maps: Option<JsValue>) -> Result<(), JsValue> {
     // Convert 'G' to a variable we can use
-    let g: GData = from_value(g_js).ok().unwrap();
+    let g: GData = from_value(g_js).map_err(JsValue::from)?;
 
     // Convert excluded maps to a variable we can use
     let excluded_maps: Vec<String> = match exclude_maps {
@@ -845,6 +838,7 @@ pub fn prepare(g_js: JsValue, exclude_maps: Option<JsValue>) {
     node_map.shrink_to_fit();
 
     ensure_map_topology();
+    Ok(())
 }
 
 #[inline]
