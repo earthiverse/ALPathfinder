@@ -1,4 +1,4 @@
-use spade::handles::{FixedFaceHandle, InnerTag};
+use spade::handles::{FixedDirectedEdgeHandle, FixedFaceHandle, FixedVertexHandle, InnerTag};
 use spade::{Intersection, LineIntersectionIterator, Point2, Triangulation};
 
 use crate::SafeWalkPoint;
@@ -86,6 +86,128 @@ pub(crate) fn can_walk_segment_on_grid(grid: &CDT, p1: Point2<f32>, p2: Point2<f
     true
 }
 
+fn can_leave_vertex_toward(grid: &CDT, vertex: FixedVertexHandle, target: Point2<f32>) -> bool {
+    for out_edge in grid.vertex(vertex).out_edges() {
+        let side = out_edge.side_query(target);
+        if side.is_on_line() && !out_edge.project_point(target).is_before_edge() {
+            return out_edge.as_undirected().data().data().reachable;
+        }
+        if side.is_on_left_side() && out_edge.ccw().side_query(target).is_on_right_side() {
+            return out_edge
+                .face()
+                .as_inner()
+                .is_some_and(|f| is_walkable_face_handle(grid, f.fix()));
+        }
+    }
+    false
+}
+
+fn clamp_ray_to_blocking_edge(
+    grid: &CDT,
+    p1: Point2<f32>,
+    p2: Point2<f32>,
+    edge_handle: FixedDirectedEdgeHandle,
+) -> Point2<f32> {
+    let edge = grid.directed_edge(edge_handle);
+    let a = edge.from().position();
+    let b = edge.to().position();
+
+    let p1x = p1.x as f64;
+    let p1y = p1.y as f64;
+    let rdx = p2.x as f64 - p1x;
+    let rdy = p2.y as f64 - p1y;
+    let ax = a.x as f64;
+    let ay = a.y as f64;
+    let edx = b.x as f64 - ax;
+    let edy = b.y as f64 - ay;
+
+    let denom = rdx * edy - rdy * edx;
+    if denom == 0.0 {
+        return p1;
+    }
+
+    let t_hit = (((ax - p1x) * edy - (ay - p1y) * edx) / denom).clamp(0.0, 1.0);
+    let hit = Point2::new((p1x + t_hit * rdx) as f32, (p1y + t_hit * rdy) as f32);
+
+    if !edge.side_query(hit).is_on_left_side() && is_walkable_grid(grid, hit.x, hit.y) {
+        return hit;
+    }
+
+    // Diagonal f64->f32 rounding can nudge the exact hit slightly across the blocking edge.
+    let mut backoff = 1e-6_f64;
+    while backoff < 1.0 {
+        let t = (t_hit * (1.0 - backoff)).max(0.0);
+        let candidate = Point2::new((p1x + t * rdx) as f32, (p1y + t * rdy) as f32);
+        if !edge.side_query(candidate).is_on_left_side()
+            && is_walkable_grid(grid, candidate.x, candidate.y)
+        {
+            return candidate;
+        }
+        backoff *= 2.0;
+    }
+
+    p1
+}
+
+fn raycast_safe_walk(grid: &CDT, p1: Point2<f32>, p2: Point2<f32>) -> Point2<f32> {
+    for intersection in LineIntersectionIterator::new(grid, p1, p2) {
+        match intersection {
+            Intersection::VertexIntersection(vertex) => {
+                let pos = vertex.position();
+                if pos == p2 {
+                    return p2;
+                }
+                if !can_leave_vertex_toward(grid, vertex.fix(), p2) {
+                    return pos;
+                }
+            }
+            Intersection::EdgeOverlap(edge) => {
+                if !edge.as_undirected().data().data().reachable {
+                    return if edge.side_query(p1).is_on_line() {
+                        p1
+                    } else {
+                        edge.from().position()
+                    };
+                }
+            }
+            Intersection::EdgeIntersection(edge) => {
+                if edge.side_query(p1).is_on_line() {
+                    if !edge
+                        .face()
+                        .as_inner()
+                        .is_some_and(|f| is_walkable_face_handle(grid, f.fix()))
+                    {
+                        return p1;
+                    }
+                    continue;
+                }
+
+                let undirected = edge.as_undirected();
+                let data = undirected.data();
+                if edge.side_query(p2).is_on_line() && data.data().reachable {
+                    return p2;
+                }
+
+                let can_cross = !data.is_constraint_edge()
+                    && data.data().reachable
+                    && edge
+                        .face()
+                        .as_inner()
+                        .is_some_and(|f| is_walkable_face_handle(grid, f.fix()));
+                if !can_cross {
+                    return clamp_ray_to_blocking_edge(grid, p1, p2, edge.fix());
+                }
+            }
+        }
+    }
+
+    if is_walkable_grid(grid, p2.x, p2.y) {
+        p2
+    } else {
+        p1
+    }
+}
+
 impl PathfinderState {
     pub(crate) fn is_walkable(&self, map_name: &str, x: f32, y: f32) -> bool {
         let Some(grid) = self.grid_by_name(map_name) else {
@@ -167,6 +289,14 @@ impl PathfinderState {
         x_to: f32,
         y_to: f32,
     ) -> Option<SafeWalkPoint> {
+        if !x_from.is_finite()
+            || !y_from.is_finite()
+            || !x_to.is_finite()
+            || !y_to.is_finite()
+        {
+            return None;
+        }
+
         let grid = self.grid_by_name(map_name)?;
 
         if !is_walkable_grid(grid, x_from.trunc(), y_from.trunc()) {
@@ -206,8 +336,8 @@ impl PathfinderState {
         let dy = y_to - y_from;
         let dist = (dx * dx + dy * dy).sqrt();
 
-        if dist <= f32::EPSILON {
-            // Essentially the same position
+        if dist <= f32::EPSILON || !is_walkable_grid(grid, p1.x, p1.y) {
+            // Either effectively zero-length move, or fractional start sits just inside a wall strip
             return Some(SafeWalkPoint {
                 map: map_name.to_string(),
                 x: x_from,
@@ -215,72 +345,11 @@ impl PathfinderState {
             });
         }
 
-        let direct_blocked = grid.intersects_constraint(p1, p2);
-        if !direct_blocked {
-            // Double-check it's walkable
-            let step_size = 2.0;
-            let steps = (dist / step_size).ceil() as usize;
-            let mut fully_walkable = true;
-            for i in 1..=steps {
-                let t = (i as f32) / (steps as f32);
-                let x = x_from + t * dx;
-                let y = y_from + t * dy;
-                if !is_walkable_grid(grid, x, y) {
-                    fully_walkable = false;
-                    break;
-                }
-            }
-            if fully_walkable {
-                return Some(SafeWalkPoint {
-                    map: map_name.to_string(),
-                    x: x_to,
-                    y: y_to,
-                });
-            }
-        }
-
-        let step_size = 2.0;
-        let steps = (dist / step_size).ceil() as usize;
-
-        let mut safe_ratio = 0.0;
-        let mut last_safe_point = p1;
-        let mut blocked_ratio = 1.0;
-
-        for i in 1..=steps {
-            let current_ratio = ((i as f32) * step_size / dist).min(1.0);
-            let current_point =
-                Point2::new(x_from + current_ratio * dx, y_from + current_ratio * dy);
-
-            let blocked = grid.intersects_constraint(last_safe_point, current_point)
-                || !is_walkable_grid(grid, current_point.x, current_point.y);
-
-            if blocked {
-                blocked_ratio = current_ratio;
-                break;
-            } else {
-                safe_ratio = current_ratio;
-                last_safe_point = current_point;
-            }
-        }
-
-        for _ in 0..12 {
-            let mid_ratio = (safe_ratio + blocked_ratio) * 0.5;
-            let mid_point = Point2::new(x_from + mid_ratio * dx, y_from + mid_ratio * dy);
-
-            if is_walkable_grid(grid, mid_point.x, mid_point.y)
-                && !grid.intersects_constraint(last_safe_point, mid_point)
-            {
-                safe_ratio = mid_ratio;
-                last_safe_point = mid_point;
-            } else {
-                blocked_ratio = mid_ratio;
-            }
-        }
-
+        let safe_point = raycast_safe_walk(grid, p1, p2);
         Some(SafeWalkPoint {
             map: map_name.to_string(),
-            x: last_safe_point.x,
-            y: last_safe_point.y,
+            x: safe_point.x,
+            y: safe_point.y,
         })
     }
 }
