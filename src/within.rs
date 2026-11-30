@@ -588,7 +588,11 @@ impl PathfinderState {
                 find_direct_within_point(start_grid, &walkable_faces, from, target, radius)
             {
                 let cost = d as f32 / base_speed;
-                if cost < TOWN_WARP_COST {
+                let min_possible =
+                    (dist_f64(point_to_tuple(from), point_to_tuple(target)) - radius as f64)
+                        .max(0.0);
+                // Only skip A* when the direct walk achieves the straight-line lower bound.
+                if cost < TOWN_WARP_COST && d <= min_possible + 1e-3 {
                     return Some(vec![move_node(map_to_name, pt)]);
                 }
                 direct_best = Some((cost, pt));
