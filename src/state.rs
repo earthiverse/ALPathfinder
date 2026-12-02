@@ -1,6 +1,6 @@
 use petgraph::stable_graph::{NodeIndex, StableGraph};
 use rustc_hash::{FxBuildHasher, FxHashMap};
-use spade::{ConstrainedDelaunayTriangulation, HasPosition, Point2};
+use spade::{ConstrainedDelaunayTriangulation, HasPosition, HierarchyHintGenerator, Point2};
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock, RwLockReadGuard};
 
@@ -27,7 +27,13 @@ impl HasPosition for CdtVertex {
     }
 }
 
-pub(crate) type CDT = ConstrainedDelaunayTriangulation<CdtVertex, (), EdgeData>;
+pub(crate) type CDT = ConstrainedDelaunayTriangulation<
+    CdtVertex,
+    (),
+    EdgeData,
+    (),
+    HierarchyHintGenerator<f32>,
+>;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EdgeData {
