@@ -105,7 +105,10 @@ impl PathfinderState {
         if self.map_indices.contains_key(map_name) {
             self.remove_map_internal(map_name, false);
         }
-        let map_id = self.build_single_map(g, map_name)?;
+        let Some(map_id) = self.build_single_map(g, map_name) else {
+            self.ensure_map_topology();
+            return None;
+        };
         self.connect_outgoing_from(map_id);
         self.connect_incoming_to(map_id);
         self.ensure_map_topology();

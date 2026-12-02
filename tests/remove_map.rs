@@ -1,5 +1,7 @@
 use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
-use alpathfinder::{add_cheat_path, clear, get_path_nodes, is_walkable, prepare_map, remove_map};
+use alpathfinder::{
+    Pathfinder, add_cheat_path, clear, get_path_nodes, is_walkable, prepare_map, remove_map,
+};
 use std::sync::Mutex;
 
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
@@ -156,4 +158,65 @@ fn test_dynamic_cheat_path_reload_and_zone_churn() {
     }
 
     clear();
+}
+
+#[test]
+fn test_isolated_pathfinder_instances() {
+    let mut g_a = GData::default();
+    let mut main_a = GMap::default();
+    main_a.spawns = vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice();
+    g_a.maps.insert("main".to_string(), main_a);
+    let mut main_geom_a = GGeometry::default();
+    main_geom_a.x_lines = Some(vec![[50, -100, 100]]);
+    g_a.geometry.insert("main".to_string(), main_geom_a);
+
+    let mut zone_a = GMap::default();
+    zone_a.spawns = vec![[0.0, 0.0]].into_boxed_slice();
+    g_a.maps.insert("zone_a".to_string(), zone_a);
+    let mut zone_geom_a = GGeometry::default();
+    zone_geom_a.x_lines = Some(vec![[100, -100, 100]]);
+    g_a.geometry.insert("zone_a".to_string(), zone_geom_a);
+
+    let mut g_b = GData::default();
+    let mut main_b = GMap::default();
+    main_b.spawns = vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice();
+    g_b.maps.insert("main".to_string(), main_b);
+    let mut main_geom_b = GGeometry::default();
+    main_geom_b.x_lines = Some(vec![[50, -100, 100]]);
+    g_b.geometry.insert("main".to_string(), main_geom_b);
+
+    let mut pf_a = Pathfinder::new();
+    let mut pf_b = Pathfinder::new();
+
+    pf_a.prepare_data(&g_a, &[]);
+    pf_a.add_cheat_path("main", 40.0, 0.0, 60.0, 0.0);
+    pf_b.prepare_map(&g_b, "main").expect("prepare pf_b main");
+
+    assert!(pf_a.is_walkable("zone_a", 0.0, 0.0));
+    assert!(!pf_b.is_walkable("zone_a", 0.0, 0.0));
+
+    assert!(
+        pf_a.get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None)
+            .is_some()
+    );
+    assert!(
+        pf_b.get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None)
+            .is_none()
+    );
+
+    assert!(pf_a.get_closest_node("main", 5.0, 0.0).is_some());
+    assert!(pf_a.can_walk_path("main", 40, 0, 60, 0));
+    assert!(!pf_b.can_walk_path("main", 40, 0, 60, 0));
+
+    let safe = pf_b
+        .get_safe_walk_node("main", 0.0, 0.0, 100.0, 0.0)
+        .expect("safe walk point on pf_b");
+    assert!(safe.x <= 41.0 + 1e-3);
+
+    pf_a.remove_map("zone_a");
+    assert!(!pf_a.is_walkable("zone_a", 0.0, 0.0));
+
+    pf_a.clear();
+    assert!(!pf_a.is_walkable("main", 0.0, 0.0));
+    assert!(pf_b.is_walkable("main", 0.0, 0.0));
 }
