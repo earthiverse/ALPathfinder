@@ -1,10 +1,16 @@
-use petgraph::graph::{Graph, NodeIndex};
+use petgraph::stable_graph::{NodeIndex, StableGraph};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use spade::{ConstrainedDelaunayTriangulation, HasPosition, Point2};
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock, RwLockReadGuard};
 
 pub(crate) const BANK_PENALTY: f32 = 120.0; // Deincentivize moving through bank
+
+#[inline]
+pub(crate) fn point_key(point: Point2<f32>) -> [u32; 2] {
+    // Normalize -0.0 to +0.0 so equal coordinates hash identically.
+    [(point.x + 0.0).to_bits(), (point.y + 0.0).to_bits()]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CdtVertex {
@@ -39,12 +45,11 @@ impl Eq for Node {}
 impl std::hash::Hash for Node {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.map_id.hash(state);
-        self.point.x.to_bits().hash(state);
-        self.point.y.to_bits().hash(state);
+        point_key(self.point).hash(state);
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) enum Edge {
     WALK(f32),
     TOWN,
@@ -54,7 +59,7 @@ pub(crate) enum Edge {
     LEAVE(u8),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CheatPath {
     pub(crate) map: String,
     pub(crate) x1: f32,
@@ -70,41 +75,69 @@ pub(crate) struct MapExit {
     pub(crate) cost: f32,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct OutgoingLink {
+    pub(crate) source_nodes: Vec<NodeIndex>,
+    pub(crate) origin_point: Point2<f32>,
+    pub(crate) target_map: String,
+    pub(crate) target_spawn: usize,
+    pub(crate) edge: Edge,
+    pub(crate) exit_cost: f32,
+}
+
+pub(crate) struct MapData {
+    pub(crate) name: String,
+    pub(crate) is_bank: bool,
+    pub(crate) grid: CDT,
+    pub(crate) nodes: Vec<NodeIndex>,
+    pub(crate) spawn_nodes: Vec<NodeIndex>,
+    pub(crate) town_spawn: Option<NodeIndex>,
+    pub(crate) exits: Vec<MapExit>,
+    pub(crate) outgoing_links: Vec<OutgoingLink>,
+}
+
 pub(crate) struct PathfinderState {
-    pub(crate) graph: Graph<Node, Edge>,
-    pub(crate) map_names: Vec<String>,
-    pub(crate) map_is_bank: Vec<bool>,
+    pub(crate) graph: StableGraph<Node, Edge>,
+    pub(crate) maps: Vec<Option<MapData>>,
     pub(crate) map_indices: FxHashMap<String, usize>,
-    pub(crate) node_map: FxHashMap<Node, NodeIndex>,
-    pub(crate) map_nodes: Vec<Vec<NodeIndex>>,
-    pub(crate) map_exits: Vec<Vec<MapExit>>,
+    pub(crate) free_map_ids: Vec<usize>,
     pub(crate) map_distances: Vec<f32>,
-    pub(crate) map_town_spawns: Vec<Option<NodeIndex>>,
     pub(crate) topology_dirty: bool,
-    pub(crate) grids: Vec<Option<CDT>>,
     pub(crate) cheat_paths: Vec<CheatPath>,
 }
 
 impl PathfinderState {
     pub(crate) fn new() -> Self {
         Self {
-            graph: Graph::new(),
-            map_names: Vec::new(),
-            map_is_bank: Vec::new(),
+            graph: StableGraph::new(),
+            maps: Vec::new(),
             map_indices: HashMap::with_hasher(FxBuildHasher),
-            node_map: HashMap::with_hasher(FxBuildHasher),
-            map_nodes: Vec::new(),
-            map_exits: Vec::new(),
+            free_map_ids: Vec::new(),
             map_distances: Vec::new(),
-            map_town_spawns: Vec::new(),
             topology_dirty: true,
-            grids: Vec::new(),
             cheat_paths: Vec::new(),
         }
     }
 
+    pub(crate) fn reset_maps(&mut self) {
+        self.graph = StableGraph::new();
+        self.maps.clear();
+        self.map_indices.clear();
+        self.free_map_ids.clear();
+        self.map_distances.clear();
+        self.topology_dirty = true;
+    }
+
+    pub(crate) fn map_by_id(&self, map_id: usize) -> Option<&MapData> {
+        self.maps.get(map_id).and_then(Option::as_ref)
+    }
+
+    pub(crate) fn map_is_bank(&self, map_id: usize) -> bool {
+        self.map_by_id(map_id).is_some_and(|m| m.is_bank)
+    }
+
     pub(crate) fn grid_by_id(&self, map_id: usize) -> Option<&CDT> {
-        self.grids.get(map_id).and_then(|g| g.as_ref())
+        self.map_by_id(map_id).map(|m| &m.grid)
     }
 
     pub(crate) fn grid_by_name(&self, map_name: &str) -> Option<&CDT> {
@@ -112,34 +145,38 @@ impl PathfinderState {
         self.grid_by_id(map_id)
     }
 
-    pub(crate) fn get_or_create_map_id(&mut self, map_name: &str) -> usize {
-        if let Some(&id) = self.map_indices.get(map_name) {
-            return id;
-        }
-        let id = self.map_names.len();
-        let as_string = map_name.to_string();
-        self.map_names.push(as_string.clone());
-        self.map_is_bank.push(map_name.starts_with("bank"));
-        self.map_indices.insert(as_string, id);
-        self.map_nodes.push(Vec::new());
-        self.map_exits.push(Vec::new());
-        self.map_town_spawns.push(None);
-        self.grids.push(None);
+    pub(crate) fn allocate_map_id(&mut self, map_name: &str) -> usize {
+        let id = if let Some(reused_id) = self.free_map_ids.pop() {
+            reused_id
+        } else {
+            let next_id = self.maps.len();
+            self.maps.push(None);
+            next_id
+        };
+        self.map_indices.insert(map_name.to_string(), id);
         id
     }
 
-    pub(crate) fn get_or_add_node(&mut self, node: Node) -> NodeIndex {
-        *self.node_map.entry(node.clone()).or_insert_with(|| {
-            let map_id = node.map_id;
-            let node_index = self.graph.add_node(node);
-            self.map_nodes[map_id].push(node_index);
-            node_index
-        })
-    }
+    pub(crate) fn remove_map_internal(&mut self, map_name: &str, rebuild_topology: bool) {
+        let Some(map_id) = self.map_indices.remove(map_name) else {
+            return;
+        };
 
-    pub(crate) fn add_map_exit(&mut self, from_map_id: usize, exit: MapExit) {
-        self.map_exits[from_map_id].push(exit);
+        if let Some(removed) = self.maps.get_mut(map_id).and_then(Option::take) {
+            for node_idx in removed.nodes {
+                self.graph.remove_node(node_idx);
+            }
+        }
+        self.free_map_ids.push(map_id);
+
+        for map_data in self.maps.iter_mut().flatten() {
+            map_data.exits.retain(|exit| exit.target_map_id != map_id);
+        }
+
         self.topology_dirty = true;
+        if rebuild_topology {
+            self.ensure_map_topology();
+        }
     }
 
     pub(crate) fn ensure_map_topology(&mut self) {
@@ -147,8 +184,9 @@ impl PathfinderState {
             return;
         }
 
-        let map_count = self.map_names.len();
+        let map_count = self.maps.len();
         if map_count == 0 {
+            self.map_distances.clear();
             self.topology_dirty = false;
             return;
         }
@@ -158,12 +196,12 @@ impl PathfinderState {
             dist[i * map_count + i] = 0.0;
         }
 
-        for (from_map, map_exit_list) in self.map_exits.iter().enumerate() {
-            if from_map >= map_count {
+        for (from_map, map_opt) in self.maps.iter().enumerate() {
+            let Some(map_data) = map_opt else {
                 continue;
-            }
-            for exit in map_exit_list {
-                if exit.target_map_id < map_count {
+            };
+            for exit in &map_data.exits {
+                if self.maps.get(exit.target_map_id).is_some_and(Option::is_some) {
                     let idx = from_map * map_count + exit.target_map_id;
                     if exit.cost < dist[idx] {
                         dist[idx] = exit.cost;

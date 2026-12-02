@@ -449,7 +449,7 @@ impl PathfinderState {
                     graph,
                     base_speed,
                     start_or_end_is_bank,
-                    &self.map_is_bank,
+                    &self.maps,
                 );
                 let next_g = g_score + edge_cost;
                 if g_scores.get(&Some(v)).is_none_or(|&best| next_g < best) {
@@ -575,7 +575,7 @@ impl PathfinderState {
         }
 
         if self.cheat_paths.iter().any(|cp| cp.map == map_to_name)
-            && let Some(nodes_for_map) = self.map_nodes.get(end_map_id)
+            && let Some(nodes_for_map) = self.map_by_id(end_map_id).map(|m| m.nodes.as_slice())
         {
             let target_t = point_to_tuple(target);
             for &idx in nodes_for_map {
@@ -623,7 +623,8 @@ impl PathfinderState {
             return direct_best.map(|(_, pt)| vec![move_node(map_to_name, pt)]);
         };
 
-        let start_or_end_is_bank = self.map_is_bank[start_map_id] || self.map_is_bank[end_map_id];
+        let start_or_end_is_bank =
+            self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
         let avoided_map_vec = self.build_avoided_map_vec(avoid_maps);
         let start_walk_cost =
             dist_f64(point_to_tuple(from), point_to_tuple(self.graph[start_node].point)) as f32
@@ -645,7 +646,7 @@ impl PathfinderState {
         let mut town_warp_first = false;
 
         if !avoid_town
-            && let Some(town_spawn) = self.map_town_spawns.get(start_map_id).copied().flatten()
+            && let Some(town_spawn) = self.map_by_id(start_map_id).and_then(|m| m.town_spawn)
             && town_spawn != start_node
         {
             let cur_cost = best_result.as_ref().map(|(c, _, _)| *c).unwrap_or(f32::MAX);

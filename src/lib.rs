@@ -150,20 +150,7 @@ pub fn prepare(g_js: JsValue, exclude_maps: Option<JsValue>) -> Result<(), JsVal
         None => Vec::new(),
     };
 
-    let mut state = STATE.write().unwrap();
-    for (map_name, map) in &g.maps {
-        if map.ignore.is_some() || excluded_maps.contains(map_name) {
-            continue; // Skip ignored maps
-        }
-
-        // Make the grid
-        state.prepare_map(&g, map_name);
-    }
-
-    state.node_map.clear();
-    state.node_map.shrink_to_fit();
-
-    state.ensure_map_topology();
+    STATE.write().unwrap().prepare_data(&g, &excluded_maps);
     Ok(())
 }
 
