@@ -42,12 +42,18 @@ const path = ALPathfinder.getPath(character.map, character.x, character.y, "spoo
 pathfinder.isWalkable("main", 200, 20)
 ```
 
-`getPath` also accepts optional options such as `avoidMaps` (maps that the path may not enter, pass through, or end on) and `getWithin` (stop once within this distance of the target, even if the exact destination is unwalkable):
+`getPath` accepts an optional `options` object with any of the following fields:
+
+- `speed`: How fast your character can walk.
+- `avoidMaps`: Maps that the path may not enter, pass through, or end on.
+- `avoidTown`: Whether to avoid using town warps (defaults to `false`).
+- `getWithin`: Stop once within this distance of the target (even if the exact destination is unwalkable).
 
 ```js
 const path = ALPathfinder.getPath(character.map, character.x, character.y, "spookytown", 0, 0, {
   speed: character.speed,
   avoidMaps: ["bank_b", "bank_u"],
+  avoidTown: true,
   getWithin: 40,
 });
 ```
