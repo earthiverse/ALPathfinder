@@ -135,3 +135,63 @@ fn test_avoid_town_blocks_graph_town_edges() {
 
     clear();
 }
+
+#[test]
+fn test_zone_maps_disallow_town_warp() {
+    let _lock = TEST_MUTEX.lock().unwrap();
+    clear();
+
+    let mut g = GData::default();
+
+    let mut map = GMap::default();
+    map.spawns = vec![[0.0, 0.0], [1000.0, 1000.0]].into_boxed_slice();
+    g.maps.insert("zone_cave".to_string(), map);
+
+    let mut geom = GGeometry::default();
+    geom.x_lines = Some(vec![[2000, -2000, 2000]]);
+    g.geometry.insert("zone_cave".to_string(), geom);
+
+    prepare_map(&g, &"zone_cave".to_string()).expect("Failed to prepare zone_cave");
+
+    // Even without avoidTown, maps starting with "zone_" never allow town warp
+    let path = get_path_nodes(
+        "zone_cave",
+        1000.0,
+        1000.0,
+        "zone_cave",
+        5.0,
+        0.0,
+        Some(&PathOptions {
+            speed: Some(80.0),
+            ..Default::default()
+        }),
+    )
+    .expect("Path in zone_cave should be found");
+
+    assert!(
+        path.iter().all(|node| node.method != "town"),
+        "zone_ maps should never utilize town warp"
+    );
+
+    let within_path = get_path_nodes(
+        "zone_cave",
+        1000.0,
+        1000.0,
+        "zone_cave",
+        5.0,
+        0.0,
+        Some(&PathOptions {
+            speed: Some(80.0),
+            get_within: Some(15.0),
+            ..Default::default()
+        }),
+    )
+    .expect("getWithin path in zone_cave should be found");
+
+    assert!(
+        within_path.iter().all(|node| node.method != "town"),
+        "zone_ maps should never utilize town warp with getWithin"
+    );
+
+    clear();
+}
