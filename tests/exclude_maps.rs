@@ -149,30 +149,36 @@ fn test_path_options_json_deserialization() {
     let opt_empty: PathOptions = serde_json::from_str("{}").unwrap();
     assert_eq!(opt_empty.speed, None);
     assert_eq!(opt_empty.avoid_maps, None);
+    assert_eq!(opt_empty.avoid_town, None);
     assert_eq!(opt_empty.get_within, None);
 
     let opt_speed: PathOptions = serde_json::from_str(r#"{"speed": 80.0}"#).unwrap();
     assert_eq!(opt_speed.speed, Some(80.0));
     assert_eq!(opt_speed.avoid_maps, None);
+    assert_eq!(opt_speed.avoid_town, None);
     assert_eq!(opt_speed.get_within, None);
 
     let opt_avoid: PathOptions =
-        serde_json::from_str(r#"{"speed": 75.0, "avoidMaps": ["test"]}"#).unwrap();
+        serde_json::from_str(r#"{"speed": 75.0, "avoidMaps": ["test"], "avoidTown": true}"#)
+            .unwrap();
     assert_eq!(opt_avoid.speed, Some(75.0));
     assert_eq!(opt_avoid.avoid_maps, Some(vec!["test".to_string()]));
+    assert_eq!(opt_avoid.avoid_town, Some(true));
     assert_eq!(opt_avoid.get_within, None);
 
     let opt_within: PathOptions =
         serde_json::from_str(r#"{"speed": 75.0, "getWithin": 40.0}"#).unwrap();
     assert_eq!(opt_within.speed, Some(75.0));
+    assert_eq!(opt_within.avoid_town, None);
     assert_eq!(opt_within.get_within, Some(40.0));
 
-    // excludeMaps / exclude_maps / get_within should not be recognized
+    // excludeMaps / exclude_maps / avoid_town / get_within should not be recognized
     let opt_exclude: PathOptions = serde_json::from_str(
-        r#"{"speed": 60.0, "excludeMaps": ["bank_b"], "get_within": 40.0}"#,
+        r#"{"speed": 60.0, "excludeMaps": ["bank_b"], "avoid_town": true, "get_within": 40.0}"#,
     )
     .unwrap();
     assert_eq!(opt_exclude.speed, Some(60.0));
     assert_eq!(opt_exclude.avoid_maps, None);
+    assert_eq!(opt_exclude.avoid_town, None);
     assert_eq!(opt_exclude.get_within, None);
 }

@@ -51,11 +51,13 @@ export function canWalkPath(
 ): boolean;
 
 export interface PathOptions {
-  /** How fast your character can walk. Setting this to a very high number can also reduce the number of town warps. */
+  /** How fast your character can walk. */
   speed?: number;
   /** Maps that this path may not enter, pass through, or end on. */
   avoidMaps?: MapKey[];
-  /** Stop once within this Euclidean distance of the target (even if the exact destination is unwalkable). */
+  /** Whether to avoid using town warps. Defaults to false. */
+  avoidTown?: boolean;
+  /** Stop once within this distance of the target (even if the exact destination is unwalkable). */
   getWithin?: number;
 }
 
@@ -87,6 +89,8 @@ pub struct PathOptions {
     pub speed: Option<f32>,
     #[serde(default, rename = "avoidMaps")]
     pub avoid_maps: Option<Vec<String>>,
+    #[serde(default, rename = "avoidTown")]
+    pub avoid_town: Option<bool>,
     #[serde(default, rename = "getWithin")]
     pub get_within: Option<f32>,
 }

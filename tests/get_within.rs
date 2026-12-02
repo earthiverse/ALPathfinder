@@ -591,6 +591,7 @@ fn test_respects_avoid_maps_with_get_within() {
             speed: Some(80.0),
             avoid_maps: Some(vec!["short_map".to_string()]),
             get_within: Some(15.0),
+            ..Default::default()
         }),
     )
     .expect("Expected path through long_map");
@@ -701,6 +702,50 @@ fn test_excludes_wall_interior_within_endpoint() {
         get_path_nodes("main", 0.0, 0.0, "main", 50.0, 0.0, Some(&within_opts(8.0))),
         None
     );
+
+    clear();
+}
+
+#[test]
+fn test_avoid_town_with_get_within() {
+    let _lock = TEST_MUTEX.lock().unwrap();
+    clear();
+
+    let mut g = GData::default();
+    let mut map_data = GMap::default();
+    map_data.spawns =
+        vec![[0.0, 0.0], [1000.0, 1000.0], [0.0, 1000.0], [1000.0, 0.0]].into_boxed_slice();
+    g.maps.insert("town_map".to_string(), map_data);
+
+    let mut geom = GGeometry::default();
+    geom.x_lines = Some(vec![[50, -100, 100]]);
+    g.geometry.insert("town_map".to_string(), geom);
+
+    prepare_map(&g, &"town_map".to_string());
+
+    let path = get_path_nodes(
+        "town_map",
+        1000.0,
+        1000.0,
+        "town_map",
+        50.0,
+        0.0,
+        Some(&PathOptions {
+            speed: Some(80.0),
+            get_within: Some(15.0),
+            avoid_town: Some(true),
+            ..Default::default()
+        }),
+    )
+    .expect("Expected walkable path within radius when avoidTown is true");
+
+    assert!(
+        path.iter().all(|n| n.method != "town"),
+        "Path must not use town warp when avoidTown is true"
+    );
+    let last = path.last().unwrap();
+    assert!(dist(last.x, last.y, 50.0, 0.0) <= 15.0 + 1e-4);
+    assert!(is_walkable("town_map", last.x, last.y));
 
     clear();
 }

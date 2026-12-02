@@ -8,7 +8,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 use crate::PathNode;
 use crate::pathfinding::{TOWN_WARP_COST, build_path, get_edge_cost, simplify_path};
-use crate::state::{CDT, PathfinderState};
+use crate::state::{CDT, Edge, PathfinderState};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
 
 #[inline]
@@ -371,6 +371,7 @@ impl PathfinderState {
         base_speed: f32,
         start_or_end_is_bank: bool,
         avoided_map_vec: &[bool],
+        avoid_town: bool,
         terminal_goals: &FxHashMap<NodeIndex, (f32, Point2<f32>)>,
     ) -> Option<(f32, Vec<NodeIndex>, Point2<f32>)> {
         let graph = &self.graph;
@@ -429,6 +430,9 @@ impl PathfinderState {
             }
 
             for edge in graph.edges(u) {
+                if avoid_town && matches!(edge.weight(), Edge::TOWN) {
+                    continue;
+                }
                 let v = edge.target();
                 if avoided_map_vec
                     .get(graph[v].map_id)
@@ -475,6 +479,7 @@ impl PathfinderState {
         radius: f32,
         base_speed: f32,
         avoid_maps: &[String],
+        avoid_town: bool,
     ) -> Option<Vec<PathNode>> {
         if !x_from.is_finite()
             || !y_from.is_finite()
@@ -592,7 +597,7 @@ impl PathfinderState {
                     (dist_f64(point_to_tuple(from), point_to_tuple(target)) - radius as f64)
                         .max(0.0);
                 // Only skip A* when the direct walk achieves the straight-line lower bound.
-                if cost < TOWN_WARP_COST && d <= min_possible + 1e-3 {
+                if (avoid_town || cost < TOWN_WARP_COST) && d <= min_possible + 1e-3 {
                     return Some(vec![move_node(map_to_name, pt)]);
                 }
                 direct_best = Some((cost, pt));
@@ -633,12 +638,14 @@ impl PathfinderState {
                 base_speed,
                 start_or_end_is_bank,
                 &avoided_map_vec,
+                avoid_town,
                 &terminal_goals,
             )
             .map(|(cost, path, pt)| (start_walk_cost + cost, path, pt));
         let mut town_warp_first = false;
 
-        if let Some(town_spawn) = self.map_town_spawns.get(start_map_id).copied().flatten()
+        if !avoid_town
+            && let Some(town_spawn) = self.map_town_spawns.get(start_map_id).copied().flatten()
             && town_spawn != start_node
         {
             let cur_cost = best_result.as_ref().map(|(c, _, _)| *c).unwrap_or(f32::MAX);
@@ -651,6 +658,7 @@ impl PathfinderState {
                     base_speed,
                     start_or_end_is_bank,
                     &avoided_map_vec,
+                    avoid_town,
                     &terminal_goals,
                 )
             {
@@ -681,6 +689,7 @@ impl PathfinderState {
             base_speed,
             start_or_end_is_bank,
             town_warp_first,
+            avoid_town,
         );
         let simplified = simplify_path(self, &built);
         Some(refine_within_path(
