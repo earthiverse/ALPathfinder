@@ -118,6 +118,85 @@ pub struct PathNode {
     pub key: Option<String>,
 }
 
+pub struct Pathfinder(PathfinderState);
+
+impl Default for Pathfinder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pathfinder {
+    pub fn new() -> Self {
+        Self(PathfinderState::new())
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn add_cheat_path(&mut self, map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
+        self.0.add_cheat_path(map, x1, y1, x2, y2);
+    }
+
+    pub fn prepare_data(&mut self, g: &GData, excluded_maps: &[String]) {
+        self.0.prepare_data(g, excluded_maps);
+    }
+
+    pub fn prepare_map(&mut self, g: &GData, map_name: &str) -> Option<()> {
+        self.0.prepare_map(g, map_name)
+    }
+
+    pub fn remove_map(&mut self, map_name: &str) {
+        self.0.remove_map(map_name);
+    }
+
+    pub fn get_closest_node(&self, map_name: &str, x: f32, y: f32) -> Option<NodeIndex> {
+        self.0.find_closest_node(map_name, x, y)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_path_nodes(
+        &self,
+        map_from_name: &str,
+        x_from: f32,
+        y_from: f32,
+        map_to_name: &str,
+        x_to: f32,
+        y_to: f32,
+        options: Option<&PathOptions>,
+    ) -> Option<Vec<PathNode>> {
+        self.0.get_path_nodes(
+            map_from_name,
+            x_from,
+            y_from,
+            map_to_name,
+            x_to,
+            y_to,
+            options,
+        )
+    }
+
+    pub fn is_walkable(&self, map_name: &str, x: f32, y: f32) -> bool {
+        self.0.is_walkable(map_name, x, y)
+    }
+
+    pub fn can_walk_path(&self, map_name: &str, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
+        self.0.can_walk_path(map_name, x1, y1, x2, y2)
+    }
+
+    pub fn get_safe_walk_node(
+        &self,
+        map_name: &str,
+        x_from: f32,
+        y_from: f32,
+        x_to: f32,
+        y_to: f32,
+    ) -> Option<SafeWalkPoint> {
+        self.0.get_safe_walk_node(map_name, x_from, y_from, x_to, y_to)
+    }
+}
+
 #[wasm_bindgen(js_name = addCheatPath, skip_typescript)]
 pub fn add_cheat_path(map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
     STATE.write().unwrap().add_cheat_path(map, x1, y1, x2, y2);
@@ -125,7 +204,7 @@ pub fn add_cheat_path(map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
 
 #[wasm_bindgen(skip_typescript)]
 pub fn clear() {
-    *STATE.write().unwrap() = PathfinderState::new();
+    STATE.write().unwrap().clear();
 }
 
 pub fn get_closest_node(map_name: &str, x: f32, y: f32) -> Option<NodeIndex> {

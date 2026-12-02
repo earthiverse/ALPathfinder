@@ -119,6 +119,11 @@ impl PathfinderState {
         }
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.reset_maps();
+        self.cheat_paths.clear();
+    }
+
     pub(crate) fn reset_maps(&mut self) {
         self.graph = StableGraph::new();
         self.maps.clear();
