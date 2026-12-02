@@ -13,7 +13,7 @@ mod state;
 mod walkability;
 mod within;
 
-use crate::state::{CheatPath, PathfinderState, STATE, read_state_with_topology};
+use crate::state::{PathfinderState, STATE, read_state_with_topology};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_APPEND_CONTENT: &'static str = r#"
@@ -81,7 +81,11 @@ export function getSafeWalkTo(
 
 export function isWalkable(map: MapKey, x: number, y: number): boolean;
 
-export function prepare(g: GData, exclude_maps?: MapKey[]): void;"#;
+export function prepare(g: GData, exclude_maps?: MapKey[]): void;
+
+export function prepareMap(g: GData, map: MapKey): void;
+
+export function removeMap(map: MapKey): void;"#;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct PathOptions {
@@ -116,14 +120,7 @@ pub struct PathNode {
 
 #[wasm_bindgen(js_name = addCheatPath, skip_typescript)]
 pub fn add_cheat_path(map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
-    let mut state = STATE.write().unwrap();
-    state.cheat_paths.push(CheatPath {
-        map: map.to_string(),
-        x1,
-        y1,
-        x2,
-        y2,
-    });
+    STATE.write().unwrap().add_cheat_path(map, x1, y1, x2, y2);
 }
 
 #[wasm_bindgen(skip_typescript)]
@@ -135,8 +132,20 @@ pub fn get_closest_node(map_name: &str, x: f32, y: f32) -> Option<NodeIndex> {
     STATE.read().ok()?.find_closest_node(map_name, x, y)
 }
 
-pub fn prepare_map(g: &GData, map_name: &String) -> Option<()> {
+pub fn prepare_map(g: &GData, map_name: &str) -> Option<()> {
     STATE.write().unwrap().prepare_map(g, map_name)
+}
+
+#[wasm_bindgen(js_name = prepareMap, skip_typescript)]
+pub fn prepare_map_wasm(g_js: JsValue, map_name: &str) -> Result<(), JsValue> {
+    let g: GData = from_value(g_js).map_err(JsValue::from)?;
+    STATE.write().unwrap().prepare_map(&g, map_name);
+    Ok(())
+}
+
+#[wasm_bindgen(js_name = removeMap, skip_typescript)]
+pub fn remove_map(map_name: &str) {
+    STATE.write().unwrap().remove_map(map_name);
 }
 
 #[wasm_bindgen(skip_typescript)]
