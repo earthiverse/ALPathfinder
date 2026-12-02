@@ -258,9 +258,11 @@ impl PathfinderState {
         }
 
         // Add leave logic (leaving sends you to spawn 0 on main)
-        if map_name == "jail" || map_name == "cyberland" {
+        if (map_name == "jail" || map_name == "cyberland" || map_name.starts_with("zone_"))
+            && let Some(main_map) = g.maps.get("main")
+            && let Some(&[dsx, dsy]) = main_map.spawns.first()
+        {
             let destination_map_id = self.get_or_create_map_id("main");
-            let &[dsx, dsy] = g.maps.get("main")?.spawns.get(0)?;
             let destination_node_index = self.get_or_add_node(Node {
                 map_id: destination_map_id,
                 point: Point2::new(dsx, dsy),
@@ -282,14 +284,21 @@ impl PathfinderState {
             }
         }
 
-        // Add edges to town spawn
-        let town_spawn_index = triangulation.vertex(*spawns.get(0)?).data().node_index;
+        // Record town spawn unless this is a zone_* map (which disallows town warps)
+        let is_zone = map_name.starts_with("zone_");
+        let town_spawn_index = if !is_zone {
+            let idx = triangulation.vertex(*spawns.first()?).data().node_index;
+            self.map_town_spawns[map_id] = Some(idx);
+            Some(idx)
+        } else {
+            self.map_town_spawns[map_id] = None;
+            None
+        };
         let secondary_spawn_indices: Vec<NodeIndex> = spawns
             .iter()
             .skip(1)
             .map(|&s| triangulation.vertex(s).data().node_index)
             .collect();
-        self.map_town_spawns[map_id] = Some(town_spawn_index);
 
         flood_fill_holes(&mut triangulation, spawns);
 
@@ -320,11 +329,13 @@ impl PathfinderState {
             })
             .collect();
 
-        // Only connect secondary spawns (e.g. door arrival spawns) to town spawn, avoiding 20k+ redundant edges
-        for spawn_node_index in secondary_spawn_indices {
-            if spawn_node_index != town_spawn_index {
-                self.graph
-                    .add_edge(spawn_node_index, town_spawn_index, Edge::TOWN);
+        if let Some(town_spawn_index) = town_spawn_index {
+            // Only connect secondary spawns (e.g. door arrival spawns) to town spawn, avoiding 20k+ redundant edges
+            for spawn_node_index in secondary_spawn_indices {
+                if spawn_node_index != town_spawn_index {
+                    self.graph
+                        .add_edge(spawn_node_index, town_spawn_index, Edge::TOWN);
+                }
             }
         }
 
