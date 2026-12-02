@@ -1,12 +1,16 @@
 use clipper2_rust::{ClipType, Clipper64, FillRule, PathType, Paths64, Point};
-use petgraph::graph::NodeIndex;
+use petgraph::stable_graph::{NodeIndex, StableGraph};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::handles::{FixedDirectedEdgeHandle, FixedVertexHandle};
 use spade::{ConstrainedDelaunayTriangulation, FloatTriangulation, Point2, Triangulation};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::mem;
 
 use crate::g::GData;
-use crate::state::{BANK_PENALTY, CDT, CdtVertex, Edge, MapExit, Node, PathfinderState};
+use crate::state::{
+    BANK_PENALTY, CDT, CdtVertex, Edge, MapData, MapExit, Node, OutgoingLink, PathfinderState,
+    point_key,
+};
 use crate::walkability::is_walkable_grid;
 
 const BASE_H: i32 = 8;
@@ -15,6 +19,20 @@ const BASE_VN: i32 = 2;
 
 const DOOR_RADIUS: f32 = 40.0;
 const TRANSPORT_RADIUS_SQUARED: f32 = 22500.0; // 150^2
+
+fn get_or_add_local_node(
+    graph: &mut StableGraph<Node, Edge>,
+    local_nodes: &mut FxHashMap<[u32; 2], NodeIndex>,
+    map_nodes: &mut Vec<NodeIndex>,
+    map_id: usize,
+    point: Point2<f32>,
+) -> NodeIndex {
+    *local_nodes.entry(point_key(point)).or_insert_with(|| {
+        let idx = graph.add_node(Node { map_id, point });
+        map_nodes.push(idx);
+        idx
+    })
+}
 
 fn flood_fill_holes(triangulation: &mut CDT, spawn_points: Vec<FixedVertexHandle>) {
     let mut queue: VecDeque<FixedDirectedEdgeHandle> = VecDeque::new();
@@ -41,12 +59,54 @@ fn flood_fill_holes(triangulation: &mut CDT, spawn_points: Vec<FixedVertexHandle
 }
 
 impl PathfinderState {
-    pub(crate) fn prepare_map(&mut self, g: &GData, map_name: &String) -> Option<()> {
-        // Get the data
+    pub(crate) fn prepare_data(&mut self, g: &GData, excluded_maps: &[String]) {
+        self.reset_maps();
+        let excluded: FxHashSet<&str> = excluded_maps.iter().map(String::as_str).collect();
+
+        for (map_name, map) in &g.maps {
+            if map.ignore.is_some() || excluded.contains(map_name.as_str()) {
+                continue; // Skip ignored maps
+            }
+            let _ = self.build_single_map(g, map_name);
+        }
+
+        let loaded_ids: Vec<usize> = self.map_indices.values().copied().collect();
+        for map_id in loaded_ids {
+            self.connect_outgoing_from(map_id);
+        }
+        self.ensure_map_topology();
+    }
+
+    pub(crate) fn prepare_map(&mut self, g: &GData, map_name: &str) -> Option<()> {
+        if self.map_indices.contains_key(map_name) {
+            self.remove_map_internal(map_name, false);
+        }
+        let map_id = self.build_single_map(g, map_name)?;
+        self.connect_outgoing_from(map_id);
+        self.connect_incoming_to(map_id);
+        self.ensure_map_topology();
+        Some(())
+    }
+
+    fn build_single_map(&mut self, g: &GData, map_name: &str) -> Option<usize> {
         let map = g.maps.get(map_name)?;
         let geometry = g.geometry.get(map_name)?;
 
-        let map_id = self.get_or_create_map_id(map_name);
+        // Validate spawn preconditions before allocating a map slot or graph nodes
+        let is_zone = map_name.starts_with("zone_");
+        if !is_zone && map.spawns.is_empty() {
+            return None;
+        }
+        if map
+            .doors
+            .iter()
+            .any(|door| (door.spawn_from as usize) >= map.spawns.len())
+        {
+            return None;
+        }
+
+        let map_id = self.allocate_map_id(map_name);
+        let is_bank = map_name.starts_with("bank");
 
         let mut clip = Clipper64::new();
 
@@ -93,12 +153,20 @@ impl PathfinderState {
         clip.execute(ClipType::Union, FillRule::NonZero, &mut sol, None);
 
         let mut triangulation: CDT = ConstrainedDelaunayTriangulation::new();
+        let mut local_nodes: FxHashMap<[u32; 2], NodeIndex> = HashMap::with_hasher(FxBuildHasher);
+        let mut map_nodes: Vec<NodeIndex> = Vec::new();
 
         for path in sol.into_iter() {
             let _ = triangulation.add_constraint_edges(
                 path.into_iter().map(|point| {
                     let point = Point2::new(point.x as f32, point.y as f32);
-                    let node_index = self.get_or_add_node(Node { map_id, point });
+                    let node_index = get_or_add_local_node(
+                        &mut self.graph,
+                        &mut local_nodes,
+                        &mut map_nodes,
+                        map_id,
+                        point,
+                    );
                     CdtVertex { point, node_index }
                 }),
                 true,
@@ -111,13 +179,21 @@ impl PathfinderState {
             .iter()
             .map(|&[x, y]| {
                 let point = Point2 { x, y };
-                let node_index = self.get_or_add_node(Node { map_id, point });
+                let node_index = get_or_add_local_node(
+                    &mut self.graph,
+                    &mut local_nodes,
+                    &mut map_nodes,
+                    map_id,
+                    point,
+                );
                 triangulation
                     .insert(CdtVertex { point, node_index })
                     .ok()
                     .unwrap()
             })
             .collect();
+
+        let mut outgoing_links: Vec<OutgoingLink> = Vec::new();
 
         for door in map.doors.iter() {
             let &[spawn_x, spawn_y] = map.spawns.get(door.spawn_from as usize)?;
@@ -138,55 +214,48 @@ impl PathfinderState {
                 Point2::new(spawn_x, spawn_y - door.height),
             ];
 
-            let destination_map_id = self.get_or_create_map_id(&door.map_to);
-            let &[dsx, dsy] = g
-                .maps
-                .get(&door.map_to)?
-                .spawns
-                .get(door.spawn_to as usize)?;
-
-            let destination_node_index = self.get_or_add_node(Node {
-                map_id: destination_map_id,
-                point: Point2::new(dsx, dsy),
-            });
-
             let mut exit_cost = 0.812;
-            if !self.map_is_bank[map_id] && self.map_is_bank[destination_map_id] {
+            if !is_bank && door.map_to.starts_with("bank") {
                 exit_cost += BANK_PENALTY;
             }
-            self.add_map_exit(
-                map_id,
-                MapExit {
-                    point: Point2::new(spawn_x, spawn_y),
-                    target_map_id: destination_map_id,
-                    cost: exit_cost,
-                },
-            );
 
-            // Add nodes and edges for doors
-            let nearby = triangulation.get_vertices_in_rectangle(
-                Point2::new(
-                    spawn_x - half_w - DOOR_RADIUS,
-                    door.y - door.height - DOOR_RADIUS,
-                ),
-                Point2::new(spawn_x + half_w + DOOR_RADIUS, door.y + DOOR_RADIUS),
-            );
             let edge = if door.requires_key {
                 Edge::ENTER(Box::new((door.spawn_to, door.key.clone())))
             } else {
                 Edge::DOOR(door.spawn_to)
             };
-            for n in nearby {
-                self.graph
-                    .add_edge(n.data().node_index, destination_node_index, edge.clone());
-            }
+
+            let mut source_nodes: Vec<NodeIndex> = triangulation
+                .get_vertices_in_rectangle(
+                    Point2::new(
+                        spawn_x - half_w - DOOR_RADIUS,
+                        door.y - door.height - DOOR_RADIUS,
+                    ),
+                    Point2::new(spawn_x + half_w + DOOR_RADIUS, door.y + DOOR_RADIUS),
+                )
+                .map(|n| n.data().node_index)
+                .collect();
 
             for point in points {
-                let node_index = self.get_or_add_node(Node { map_id, point });
+                let node_index = get_or_add_local_node(
+                    &mut self.graph,
+                    &mut local_nodes,
+                    &mut map_nodes,
+                    map_id,
+                    point,
+                );
                 let _ = triangulation.insert(CdtVertex { point, node_index });
-                self.graph
-                    .add_edge(node_index, destination_node_index, edge.clone());
+                source_nodes.push(node_index);
             }
+
+            outgoing_links.push(OutgoingLink {
+                source_nodes,
+                origin_point: Point2::new(spawn_x, spawn_y),
+                target_map: door.map_to.clone(),
+                target_spawn: door.spawn_to as usize,
+                edge,
+                exit_cost,
+            });
         }
 
         // Add nodes for transporters
@@ -195,110 +264,74 @@ impl PathfinderState {
                 if npc.id != "transporter" {
                     continue;
                 }
+                let Some(places) = g.npcs.get("transporter").and_then(|t| t.places.as_ref()) else {
+                    continue;
+                };
 
-                // Make list of transporter destination nodes
-                let mut destination_nodes: Vec<(usize, NodeIndex, u8)> = Vec::new();
-                for (destination_map_name, destination_spawn_index) in
-                    g.npcs.get("transporter")?.places.as_ref().unwrap()
-                {
-                    let destination_map_id = self.get_or_create_map_id(destination_map_name);
-                    if destination_map_id == map_id {
-                        continue; // Can't transport to same map
-                    }
-                    let &[dsx, dsy] = g
-                        .maps
-                        .get(destination_map_name)?
-                        .spawns
-                        .get(*destination_spawn_index as usize)?;
-
-                    let dest_node = self.get_or_add_node(Node {
-                        map_id: destination_map_id,
-                        point: Point2::new(dsx, dsy),
-                    });
-                    destination_nodes.push((
-                        destination_map_id,
-                        dest_node,
-                        *destination_spawn_index,
-                    ));
-                }
-
-                // Add transporter links to other maps
                 for &[x, y] in npc
                     .position
                     .iter()
                     .chain(npc.positions.iter().flat_map(|ps| ps.iter()))
                 {
                     let point = Point2 { x, y };
-                    let node_index = self.get_or_add_node(Node { map_id, point });
+                    let node_index = get_or_add_local_node(
+                        &mut self.graph,
+                        &mut local_nodes,
+                        &mut map_nodes,
+                        map_id,
+                        point,
+                    );
                     let _ = triangulation.insert(CdtVertex { point, node_index });
 
-                    for &(dest_id, _, _) in &destination_nodes {
-                        self.add_map_exit(
-                            map_id,
-                            MapExit {
-                                point,
-                                target_map_id: dest_id,
-                                cost: 3.2,
-                            },
-                        );
-                    }
+                    let source_nodes: Vec<NodeIndex> = triangulation
+                        .get_vertices_in_circle(point, TRANSPORT_RADIUS_SQUARED)
+                        .map(|n| n.data().node_index)
+                        .collect();
 
-                    for n in triangulation.get_vertices_in_circle(point, TRANSPORT_RADIUS_SQUARED) {
-                        let n_index = n.data().node_index;
-                        for &(_, destination_node, spawn) in &destination_nodes {
-                            self.graph.add_edge(
-                                n_index,
-                                destination_node,
-                                Edge::TRANSPORT(spawn),
-                            );
+                    for (destination_map_name, &destination_spawn_index) in places {
+                        if destination_map_name == map_name {
+                            continue; // Can't transport to same map
                         }
+                        outgoing_links.push(OutgoingLink {
+                            source_nodes: source_nodes.clone(),
+                            origin_point: point,
+                            target_map: destination_map_name.clone(),
+                            target_spawn: destination_spawn_index as usize,
+                            edge: Edge::TRANSPORT(destination_spawn_index),
+                            exit_cost: 3.2,
+                        });
                     }
                 }
             }
         }
 
         // Add leave logic (leaving sends you to spawn 0 on main)
-        if (map_name == "jail" || map_name == "cyberland" || map_name.starts_with("zone_"))
-            && let Some(main_map) = g.maps.get("main")
-            && let Some(&[dsx, dsy]) = main_map.spawns.first()
-        {
-            let destination_map_id = self.get_or_create_map_id("main");
-            let destination_node_index = self.get_or_add_node(Node {
-                map_id: destination_map_id,
-                point: Point2::new(dsx, dsy),
+        if map_name == "jail" || map_name == "cyberland" || is_zone {
+            let source_nodes: Vec<NodeIndex> = triangulation
+                .vertices()
+                .map(|v| v.data().node_index)
+                .collect();
+            outgoing_links.push(OutgoingLink {
+                source_nodes,
+                origin_point: Point2::new(0.0, 0.0),
+                target_map: "main".to_string(),
+                target_spawn: 0,
+                edge: Edge::LEAVE(0),
+                exit_cost: 0.812,
             });
-            self.add_map_exit(
-                map_id,
-                MapExit {
-                    point: Point2::new(0.0, 0.0),
-                    target_map_id: destination_map_id,
-                    cost: 0.812,
-                },
-            );
-            for vertex in triangulation.vertices() {
-                self.graph.add_edge(
-                    vertex.data().node_index,
-                    destination_node_index,
-                    Edge::LEAVE(0),
-                );
-            }
         }
 
-        // Record town spawn unless this is a zone_* map (which disallows town warps)
-        let is_zone = map_name.starts_with("zone_");
-        let town_spawn_index = if !is_zone {
-            let idx = triangulation.vertex(*spawns.first()?).data().node_index;
-            self.map_town_spawns[map_id] = Some(idx);
-            Some(idx)
-        } else {
-            self.map_town_spawns[map_id] = None;
-            None
-        };
-        let secondary_spawn_indices: Vec<NodeIndex> = spawns
+        let spawn_nodes: Vec<NodeIndex> = spawns
             .iter()
-            .skip(1)
             .map(|&s| triangulation.vertex(s).data().node_index)
             .collect();
+
+        // Record town spawn unless this is a zone_* map (which disallows town warps)
+        let town_spawn = if !is_zone {
+            spawn_nodes.first().copied()
+        } else {
+            None
+        };
 
         flood_fill_holes(&mut triangulation, spawns);
 
@@ -307,7 +340,7 @@ impl PathfinderState {
             .cheat_paths
             .iter()
             .filter(|cp| {
-                cp.map == *map_name
+                cp.map == map_name
                     && is_walkable_grid(&triangulation, cp.x1.trunc(), cp.y1.trunc())
                     && is_walkable_grid(&triangulation, cp.x2.trunc(), cp.y2.trunc())
             })
@@ -317,21 +350,27 @@ impl PathfinderState {
         let cheat_edges: Vec<(NodeIndex, NodeIndex)> = cheat_points
             .into_iter()
             .map(|(x1, y1, x2, y2)| {
-                let node_a = self.get_or_add_node(Node {
+                let node_a = get_or_add_local_node(
+                    &mut self.graph,
+                    &mut local_nodes,
+                    &mut map_nodes,
                     map_id,
-                    point: Point2::new(x1, y1),
-                });
-                let node_b = self.get_or_add_node(Node {
+                    Point2::new(x1, y1),
+                );
+                let node_b = get_or_add_local_node(
+                    &mut self.graph,
+                    &mut local_nodes,
+                    &mut map_nodes,
                     map_id,
-                    point: Point2::new(x2, y2),
-                });
+                    Point2::new(x2, y2),
+                );
                 (node_a, node_b)
             })
             .collect();
 
-        if let Some(town_spawn_index) = town_spawn_index {
+        if let Some(town_spawn_index) = town_spawn {
             // Only connect secondary spawns (e.g. door arrival spawns) to town spawn, avoiding 20k+ redundant edges
-            for spawn_node_index in secondary_spawn_indices {
+            for &spawn_node_index in spawn_nodes.iter().skip(1) {
                 if spawn_node_index != town_spawn_index {
                     self.graph
                         .add_edge(spawn_node_index, town_spawn_index, Edge::TOWN);
@@ -372,7 +411,93 @@ impl PathfinderState {
             self.graph.add_edge(node_b, node_a, Edge::WALK(dist));
         }
 
-        self.grids[map_id] = Some(triangulation);
-        Some(())
+        self.maps[map_id] = Some(MapData {
+            name: map_name.to_string(),
+            is_bank,
+            grid: triangulation,
+            nodes: map_nodes,
+            spawn_nodes,
+            town_spawn,
+            exits: Vec::new(),
+            outgoing_links,
+        });
+        Some(map_id)
+    }
+
+    fn connect_outgoing_from(&mut self, from_map_id: usize) {
+        let Some(links) = self
+            .map_by_id(from_map_id)
+            .map(|m| m.outgoing_links.clone())
+        else {
+            return;
+        };
+
+        let mut new_exits: Vec<MapExit> = Vec::new();
+        for link in &links {
+            let Some(&target_map_id) = self.map_indices.get(&link.target_map) else {
+                continue;
+            };
+            let Some(&dest_node) = self
+                .map_by_id(target_map_id)
+                .and_then(|m| m.spawn_nodes.get(link.target_spawn))
+            else {
+                continue;
+            };
+
+            for &src_node in &link.source_nodes {
+                self.graph.add_edge(src_node, dest_node, link.edge.clone());
+            }
+            new_exits.push(MapExit {
+                point: link.origin_point,
+                target_map_id,
+                cost: link.exit_cost,
+            });
+        }
+
+        if let Some(Some(map_data)) = self.maps.get_mut(from_map_id) {
+            map_data.exits = new_exits;
+            self.topology_dirty = true;
+        }
+    }
+
+    fn connect_incoming_to(&mut self, target_map_id: usize) {
+        let Some((target_name, target_spawns)) = self
+            .map_by_id(target_map_id)
+            .map(|m| (m.name.clone(), m.spawn_nodes.clone()))
+        else {
+            return;
+        };
+
+        let mut incoming: Vec<(usize, OutgoingLink)> = Vec::new();
+        for (other_id, other_opt) in self.maps.iter().enumerate() {
+            if other_id == target_map_id {
+                continue;
+            }
+            let Some(other) = other_opt else {
+                continue;
+            };
+            for link in &other.outgoing_links {
+                if link.target_map == target_name {
+                    incoming.push((other_id, link.clone()));
+                }
+            }
+        }
+
+        for (from_map_id, link) in incoming {
+            let Some(&dest_node) = target_spawns.get(link.target_spawn) else {
+                continue;
+            };
+            for &src_node in &link.source_nodes {
+                self.graph.add_edge(src_node, dest_node, link.edge.clone());
+            }
+            if let Some(Some(from_map)) = self.maps.get_mut(from_map_id) {
+                from_map.exits.push(MapExit {
+                    point: link.origin_point,
+                    target_map_id,
+                    cost: link.exit_cost,
+                });
+                self.topology_dirty = true;
+            }
+        }
     }
 }

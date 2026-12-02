@@ -1,11 +1,11 @@
 use petgraph::algo::astar;
-use petgraph::graph::{Graph, NodeIndex};
+use petgraph::stable_graph::{EdgeReference, NodeIndex, StableGraph};
 use petgraph::visit::{EdgeFiltered, EdgeRef};
 use rustc_hash::FxHashSet;
 use spade::handles::FixedVertexHandle;
 use spade::{FloatTriangulation, Point2, PositionInTriangulation, Triangulation};
 
-use crate::state::{BANK_PENALTY, Edge, Node, PathfinderState};
+use crate::state::{BANK_PENALTY, Edge, MapData, Node, PathfinderState};
 use crate::walkability::is_walkable_face_handle;
 use crate::{PathNode, PathOptions};
 
@@ -16,10 +16,10 @@ pub(crate) fn get_edge_cost(
     weight: &Edge,
     source: NodeIndex,
     target: NodeIndex,
-    graph: &Graph<Node, Edge>,
+    graph: &StableGraph<Node, Edge>,
     base_speed: f32,
     start_or_end_is_bank: bool,
-    map_is_bank: &[bool],
+    maps: &[Option<MapData>],
 ) -> f32 {
     match weight {
         Edge::WALK(dist) => *dist / base_speed,
@@ -30,14 +30,14 @@ pub(crate) fn get_edge_cost(
             if start_or_end_is_bank {
                 return cost;
             }
-            let source_is_bank = map_is_bank
+            let source_is_bank = maps
                 .get(graph[source].map_id)
-                .copied()
-                .unwrap_or(false);
-            let target_is_bank = map_is_bank
+                .and_then(Option::as_ref)
+                .is_some_and(|m| m.is_bank);
+            let target_is_bank = maps
                 .get(graph[target].map_id)
-                .copied()
-                .unwrap_or(false);
+                .and_then(Option::as_ref)
+                .is_some_and(|m| m.is_bank);
             if !source_is_bank && target_is_bank {
                 cost += BANK_PENALTY;
             }
@@ -60,11 +60,12 @@ impl PathfinderState {
         }
 
         let target_map_id = *self.map_indices.get(map_name)?;
-        let nodes_for_map = self.map_nodes.get(target_map_id)?;
+        let map_data = self.map_by_id(target_map_id)?;
+        let nodes_for_map = &map_data.nodes;
         if nodes_for_map.is_empty() {
             return None;
         }
-        let grid = self.grid_by_id(target_map_id)?;
+        let grid = &map_data.grid;
 
         let tx = x.trunc();
         let ty = y.trunc();
@@ -169,7 +170,7 @@ impl PathfinderState {
         if start_map_id == end_map_id {
             return true;
         }
-        let map_count = self.map_names.len();
+        let map_count = self.maps.len();
         start_map_id < map_count
             && end_map_id < map_count
             && !self.map_distances[start_map_id * map_count + end_map_id].is_infinite()
@@ -177,9 +178,12 @@ impl PathfinderState {
 
     pub(crate) fn build_avoided_map_vec(&self, avoid_maps: &[String]) -> Vec<bool> {
         let avoided_map_name_set: FxHashSet<&str> = avoid_maps.iter().map(String::as_str).collect();
-        self.map_names
+        self.maps
             .iter()
-            .map(|name| avoided_map_name_set.contains(name.as_str()))
+            .map(|m| {
+                m.as_ref()
+                    .is_some_and(|md| avoided_map_name_set.contains(md.name.as_str()))
+            })
             .collect()
     }
 
@@ -190,9 +194,9 @@ impl PathfinderState {
         goal_map_id: usize,
         base_speed: f32,
     ) -> f32 {
-        let map_count = self.map_names.len();
+        let map_count = self.maps.len();
         let mut min_h = f32::MAX;
-        if let Some(exits) = self.map_exits.get(current_map_id) {
+        if let Some(exits) = self.map_by_id(current_map_id).map(|m| m.exits.as_slice()) {
             for exit in exits {
                 if exit.target_map_id < map_count && goal_map_id < map_count {
                     let rem = self.map_distances[exit.target_map_id * map_count + goal_map_id];
@@ -296,7 +300,8 @@ impl PathfinderState {
             return None;
         }
 
-        let start_or_end_is_bank = self.map_is_bank[start_map_id] || self.map_is_bank[end_map_id];
+        let start_or_end_is_bank =
+            self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
         let graph = &self.graph;
 
         let avoided_map_vec = self.build_avoided_map_vec(avoid_maps);
@@ -311,7 +316,7 @@ impl PathfinderState {
                 .map_or(true, |&avoided| !avoided)
         });
 
-        let edge_cost_fn = |edge: petgraph::graph::EdgeReference<Edge>| {
+        let edge_cost_fn = |edge: EdgeReference<Edge>| {
             get_edge_cost(
                 edge.weight(),
                 edge.source(),
@@ -319,7 +324,7 @@ impl PathfinderState {
                 graph,
                 base_speed,
                 start_or_end_is_bank,
-                &self.map_is_bank,
+                &self.maps,
             )
         };
 
@@ -348,7 +353,7 @@ impl PathfinderState {
 
         // Check if town warping directly from start_node yields a faster path
         if !avoid_town {
-            let town_spawn_opt = self.map_town_spawns.get(start_map_id).copied().flatten();
+            let town_spawn_opt = self.map_by_id(start_map_id).and_then(|m| m.town_spawn);
 
             if let Some(town_spawn) = town_spawn_opt {
                 if town_spawn != start_node {
@@ -486,7 +491,7 @@ pub(crate) fn build_path(
                                 graph,
                                 base_speed,
                                 start_or_end_is_bank,
-                                &state.map_is_bank,
+                                &state.maps,
                             );
                             let c2 = get_edge_cost(
                                 e2.weight(),
@@ -495,7 +500,7 @@ pub(crate) fn build_path(
                                 graph,
                                 base_speed,
                                 start_or_end_is_bank,
-                                &state.map_is_bank,
+                                &state.maps,
                             );
                             c1.partial_cmp(&c2).unwrap_or(std::cmp::Ordering::Equal)
                         })
@@ -506,7 +511,10 @@ pub(crate) fn build_path(
             };
 
             PathNode {
-                map: state.map_names[node.map_id].clone(),
+                map: state
+                    .map_by_id(node.map_id)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default(),
                 x: node.point.x,
                 y: node.point.y,
                 method: match edge {
