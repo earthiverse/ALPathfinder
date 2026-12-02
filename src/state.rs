@@ -157,6 +157,10 @@ impl PathfinderState {
         id
     }
 
+    pub(crate) fn remove_map(&mut self, map_name: &str) {
+        self.remove_map_internal(map_name, true);
+    }
+
     pub(crate) fn remove_map_internal(&mut self, map_name: &str, rebuild_topology: bool) {
         let Some(map_id) = self.map_indices.remove(map_name) else {
             return;

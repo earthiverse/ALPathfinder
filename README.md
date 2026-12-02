@@ -34,6 +34,13 @@ const ignoreMaps = [
 ALPathfinder.prepare(parent.G, ignoreMaps);
 ```
 
+You can also add, reload, or remove individual maps dynamically (such as temporary `zone_*` maps):
+
+```js
+ALPathfinder.prepareMap(parent.G, "zone_cave_1");
+ALPathfinder.removeMap("zone_cave_1");
+```
+
 4. Use the pathfinder
 
 ```js

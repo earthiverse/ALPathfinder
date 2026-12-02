@@ -2,14 +2,17 @@ use clipper2_rust::{ClipType, Clipper64, FillRule, PathType, Paths64, Point};
 use petgraph::stable_graph::{NodeIndex, StableGraph};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::handles::{FixedDirectedEdgeHandle, FixedVertexHandle};
-use spade::{ConstrainedDelaunayTriangulation, FloatTriangulation, Point2, Triangulation};
+use spade::{
+    ConstrainedDelaunayTriangulation, FloatTriangulation, Point2, PositionInTriangulation,
+    Triangulation,
+};
 use std::collections::{HashMap, VecDeque};
 use std::mem;
 
 use crate::g::GData;
 use crate::state::{
-    BANK_PENALTY, CDT, CdtVertex, Edge, MapData, MapExit, Node, OutgoingLink, PathfinderState,
-    point_key,
+    BANK_PENALTY, CDT, CdtVertex, CheatPath, Edge, MapData, MapExit, Node, OutgoingLink,
+    PathfinderState, point_key,
 };
 use crate::walkability::is_walkable_grid;
 
@@ -59,6 +62,27 @@ fn flood_fill_holes(triangulation: &mut CDT, spawn_points: Vec<FixedVertexHandle
 }
 
 impl PathfinderState {
+    pub(crate) fn add_cheat_path(&mut self, map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
+        if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+            return;
+        }
+        let cp = CheatPath {
+            map: map.to_string(),
+            x1,
+            y1,
+            x2,
+            y2,
+        };
+        if self.cheat_paths.contains(&cp) {
+            return;
+        }
+        self.cheat_paths.push(cp.clone());
+
+        if let Some(&map_id) = self.map_indices.get(map) {
+            self.wire_cheat_path_on_loaded_map(map_id, &cp);
+        }
+    }
+
     pub(crate) fn prepare_data(&mut self, g: &GData, excluded_maps: &[String]) {
         self.reset_maps();
         let excluded: FxHashSet<&str> = excluded_maps.iter().map(String::as_str).collect();
@@ -335,39 +359,6 @@ impl PathfinderState {
 
         flood_fill_holes(&mut triangulation, spawns);
 
-        // Pre-calculate cheat path nodes for walkable endpoints
-        let cheat_points: Vec<(f32, f32, f32, f32)> = self
-            .cheat_paths
-            .iter()
-            .filter(|cp| {
-                cp.map == map_name
-                    && is_walkable_grid(&triangulation, cp.x1.trunc(), cp.y1.trunc())
-                    && is_walkable_grid(&triangulation, cp.x2.trunc(), cp.y2.trunc())
-            })
-            .map(|cp| (cp.x1, cp.y1, cp.x2, cp.y2))
-            .collect();
-
-        let cheat_edges: Vec<(NodeIndex, NodeIndex)> = cheat_points
-            .into_iter()
-            .map(|(x1, y1, x2, y2)| {
-                let node_a = get_or_add_local_node(
-                    &mut self.graph,
-                    &mut local_nodes,
-                    &mut map_nodes,
-                    map_id,
-                    Point2::new(x1, y1),
-                );
-                let node_b = get_or_add_local_node(
-                    &mut self.graph,
-                    &mut local_nodes,
-                    &mut map_nodes,
-                    map_id,
-                    Point2::new(x2, y2),
-                );
-                (node_a, node_b)
-            })
-            .collect();
-
         if let Some(town_spawn_index) = town_spawn {
             // Only connect secondary spawns (e.g. door arrival spawns) to town spawn, avoiding 20k+ redundant edges
             for &spawn_node_index in spawn_nodes.iter().skip(1) {
@@ -399,18 +390,6 @@ impl PathfinderState {
             self.graph.add_edge(p2_index, p1_index, Edge::WALK(dist));
         }
 
-        // Add cheat path edges directly to graph
-        for (node_a, node_b) in cheat_edges {
-            let pos_a = self.graph[node_a].point;
-            let pos_b = self.graph[node_b].point;
-            let dx = pos_b.x - pos_a.x;
-            let dy = pos_b.y - pos_a.y;
-            let dist = (dx * dx + dy * dy).sqrt();
-
-            self.graph.add_edge(node_a, node_b, Edge::WALK(dist));
-            self.graph.add_edge(node_b, node_a, Edge::WALK(dist));
-        }
-
         self.maps[map_id] = Some(MapData {
             name: map_name.to_string(),
             is_bank,
@@ -421,7 +400,90 @@ impl PathfinderState {
             exits: Vec::new(),
             outgoing_links,
         });
+
+        let matching_cheats: Vec<CheatPath> = self
+            .cheat_paths
+            .iter()
+            .filter(|cp| cp.map == map_name)
+            .cloned()
+            .collect();
+        for cp in &matching_cheats {
+            self.wire_cheat_path_on_loaded_map(map_id, cp);
+        }
+
         Some(map_id)
+    }
+
+    fn wire_cheat_path_on_loaded_map(&mut self, map_id: usize, cp: &CheatPath) {
+        {
+            let Some(map_data) = self.map_by_id(map_id) else {
+                return;
+            };
+            if !is_walkable_grid(&map_data.grid, cp.x1.trunc(), cp.y1.trunc())
+                || !is_walkable_grid(&map_data.grid, cp.x2.trunc(), cp.y2.trunc())
+            {
+                return;
+            }
+        }
+
+        let node_a = self.ensure_connected_point_on_map(map_id, Point2::new(cp.x1, cp.y1));
+        let node_b = self.ensure_connected_point_on_map(map_id, Point2::new(cp.x2, cp.y2));
+
+        let dx = cp.x2 - cp.x1;
+        let dy = cp.y2 - cp.y1;
+        let dist = (dx * dx + dy * dy).sqrt();
+
+        self.graph.add_edge(node_a, node_b, Edge::WALK(dist));
+        self.graph.add_edge(node_b, node_a, Edge::WALK(dist));
+    }
+
+    fn ensure_connected_point_on_map(&mut self, map_id: usize, point: Point2<f32>) -> NodeIndex {
+        let key = point_key(point);
+        let anchors: Vec<NodeIndex> = {
+            let map_data = self.map_by_id(map_id).expect("map must be loaded");
+            for &idx in &map_data.nodes {
+                if point_key(self.graph[idx].point) == key {
+                    return idx;
+                }
+            }
+
+            // Connect to the containing CDT cell vertices so the new endpoint joins the local walkable component.
+            match map_data
+                .grid
+                .locate(Point2::new(point.x.trunc(), point.y.trunc()))
+            {
+                PositionInTriangulation::OnVertex(v) => {
+                    vec![map_data.grid.vertex(v).data().node_index]
+                }
+                PositionInTriangulation::OnEdge(e) => {
+                    let edge = map_data.grid.directed_edge(e);
+                    vec![edge.from().data().node_index, edge.to().data().node_index]
+                }
+                PositionInTriangulation::OnFace(f) => map_data
+                    .grid
+                    .face(f)
+                    .vertices()
+                    .into_iter()
+                    .map(|v| v.data().node_index)
+                    .collect(),
+                PositionInTriangulation::OutsideOfConvexHull(_)
+                | PositionInTriangulation::NoTriangulation => Vec::new(),
+            }
+        };
+
+        let new_idx = self.graph.add_node(Node { map_id, point });
+        if let Some(Some(map_data)) = self.maps.get_mut(map_id) {
+            map_data.nodes.push(new_idx);
+        }
+        for anchor_idx in anchors {
+            let anchor_pos = self.graph[anchor_idx].point;
+            let dx = anchor_pos.x - point.x;
+            let dy = anchor_pos.y - point.y;
+            let dist = (dx * dx + dy * dy).sqrt();
+            self.graph.add_edge(new_idx, anchor_idx, Edge::WALK(dist));
+            self.graph.add_edge(anchor_idx, new_idx, Edge::WALK(dist));
+        }
+        new_idx
     }
 
     fn connect_outgoing_from(&mut self, from_map_id: usize) {
