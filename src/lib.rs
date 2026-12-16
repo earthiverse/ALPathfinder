@@ -50,6 +50,13 @@ export function canWalkPath(
   y_to: number,
 ): boolean;
 
+export function findClosestWalkable(
+  map: MapKey,
+  x: number,
+  y: number,
+  maxDistance?: number,
+): SafeWalkPoint | null;
+
 export interface PathOptions {
   /** How fast your character can walk. */
   speed?: number;
@@ -203,7 +210,8 @@ impl Pathfinder {
         x_to: f32,
         y_to: f32,
     ) -> Option<SafeWalkPoint> {
-        self.0.get_safe_walk_node(map_name, x_from, y_from, x_to, y_to)
+        self.0
+            .get_safe_walk_node(map_name, x_from, y_from, x_to, y_to)
     }
 }
 
@@ -263,9 +271,7 @@ pub fn get_path_nodes(
     y_to: f32,
     options: Option<&PathOptions>,
 ) -> Option<Vec<PathNode>> {
-    let avoid_maps: &[String] = options
-        .and_then(|o| o.avoid_maps.as_deref())
-        .unwrap_or(&[]);
+    let avoid_maps: &[String] = options.and_then(|o| o.avoid_maps.as_deref()).unwrap_or(&[]);
 
     if avoid_maps
         .iter()
@@ -337,6 +343,19 @@ pub fn find_closest_walkable(
         .find_closest_walkable(map_name, x, y, max_distance)
 }
 
+#[wasm_bindgen(js_name = findClosestWalkable, skip_typescript)]
+pub fn find_closest_walkable_wasm(
+    map_name: &str,
+    x: f32,
+    y: f32,
+    max_distance: Option<f32>,
+) -> JsValue {
+    match find_closest_walkable(map_name, x, y, max_distance) {
+        Some(point) => serde_wasm_bindgen::to_value(&point).ok().unwrap(),
+        None => JsValue::NULL,
+    }
+}
+
 #[wasm_bindgen(js_name = isWalkable, skip_typescript)]
 pub fn is_walkable(map_name: &str, x: f32, y: f32) -> bool {
     STATE.read().unwrap().is_walkable(map_name, x, y)
@@ -364,13 +383,7 @@ pub fn get_safe_walk_node(
 }
 
 #[wasm_bindgen(js_name = getSafeWalkTo, skip_typescript)]
-pub fn get_safe_walk_to(
-    map_name: &str,
-    x_from: f32,
-    y_from: f32,
-    x_to: f32,
-    y_to: f32,
-) -> JsValue {
+pub fn get_safe_walk_to(map_name: &str, x_from: f32, y_from: f32, x_to: f32, y_to: f32) -> JsValue {
     match get_safe_walk_node(map_name, x_from, y_from, x_to, y_to) {
         Some(point) => serde_wasm_bindgen::to_value(&point).ok().unwrap(),
         None => JsValue::NULL,

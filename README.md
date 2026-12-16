@@ -47,7 +47,10 @@ ALPathfinder.removeMap("zone_cave_1");
 ALPathfinder.canWalkPath(character.map, character.x, character.y, 123, 456)
 const path = ALPathfinder.getPath(character.map, character.x, character.y, "spookytown", 0, 0, { speed: character.speed });
 pathfinder.isWalkable("main", 200, 20)
+const closest = ALPathfinder.findClosestWalkable(character.map, character.x, character.y, 5);
 ```
+
+`findClosestWalkable(map, x, y, maxDistance?)` returns the nearest walkable `{ map, x, y }` point or `null`. Omit `maxDistance` to search without a distance cap.
 
 `getPath` accepts an optional `options` object with any of the following fields:
 
