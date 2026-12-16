@@ -16,6 +16,18 @@ pub(crate) fn is_walkable_face_handle(grid: &CDT, face: FixedFaceHandle<InnerTag
 }
 
 #[inline]
+pub(crate) fn is_walkable_vertex_handle(grid: &CDT, vertex: FixedVertexHandle) -> bool {
+    // Maps with one spawn or collinear spawns have no inner triangles for flood fill.
+    if grid.all_vertices_on_line() {
+        return true;
+    }
+
+    grid.vertex(vertex)
+        .out_edges()
+        .any(|e| e.as_undirected().data().data().reachable)
+}
+
+#[inline]
 pub(crate) fn is_walkable_grid(grid: &CDT, x: f32, y: f32) -> bool {
     let point = Point2::new(x, y);
 
@@ -27,7 +39,7 @@ pub(crate) fn is_walkable_grid(grid: &CDT, x: f32, y: f32) -> bool {
                 .data()
                 .reachable
         }
-        spade::PositionInTriangulation::OnVertex(_) => true,
+        spade::PositionInTriangulation::OnVertex(vertex) => is_walkable_vertex_handle(grid, vertex),
         spade::PositionInTriangulation::OutsideOfConvexHull(_) => false,
         spade::PositionInTriangulation::NoTriangulation => false,
     }

@@ -6,7 +6,7 @@ use spade::handles::FixedVertexHandle;
 use spade::{FloatTriangulation, Point2, PositionInTriangulation, Triangulation};
 
 use crate::state::{BANK_PENALTY, Edge, MapData, Node, PathfinderState};
-use crate::walkability::is_walkable_face_handle;
+use crate::walkability::{is_walkable_face_handle, is_walkable_vertex_handle};
 use crate::{PathNode, PathOptions};
 
 pub(crate) const TOWN_WARP_COST: f32 = 3.812;
@@ -75,7 +75,12 @@ impl PathfinderState {
 
         let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(Point2::new(tx, ty))
         {
-            PositionInTriangulation::OnVertex(v) => [Some(v), None, None],
+            PositionInTriangulation::OnVertex(v) => {
+                if !is_walkable_vertex_handle(grid, v) {
+                    return None;
+                }
+                [Some(v), None, None]
+            }
             PositionInTriangulation::OnEdge(edge) => {
                 if !grid
                     .undirected_edge(edge.as_undirected())

@@ -210,3 +210,56 @@ fn test_blocks_walk_outside_convex_hull() {
 
     clear();
 }
+
+#[test]
+fn test_hollow_obstacle_inner_vertices_unwalkable() {
+    let _lock = TEST_MUTEX.lock().unwrap();
+    clear();
+
+    let mut g = GData::default();
+    let map_data = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), map_data);
+
+    // Closed four-wall obstacle forms an unreachable inner cavity with corners at (113..135, -304..-299).
+    let geom_data = GGeometry {
+        x_lines: Some(vec![[104, -312, -296], [144, -312, -296]]),
+        y_lines: Some(vec![[-312, 104, 144], [-296, 104, 144]]),
+        ..Default::default()
+    };
+    g.geometry.insert("main".to_string(), geom_data);
+
+    prepare_map(&g, "main");
+
+    // Outer inflated boundary corners stay walkable.
+    assert!(is_walkable("main", 95.0, -315.0));
+    assert!(is_walkable("main", 153.0, -288.0));
+
+    // Inner cavity vertices are unreachable from spawn and must not be walkable.
+    assert!(!is_walkable("main", 113.0, -304.0));
+    assert!(!is_walkable("main", 135.0, -299.0));
+
+    clear();
+}
+
+#[test]
+fn test_single_spawn_vertex_remains_walkable() {
+    let _lock = TEST_MUTEX.lock().unwrap();
+    clear();
+
+    let mut g = GData::default();
+    let map_data = GMap {
+        spawns: vec![[10.0, 20.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), map_data);
+    g.geometry.insert("main".to_string(), GGeometry::default());
+
+    prepare_map(&g, "main");
+
+    assert!(is_walkable("main", 10.0, 20.0));
+
+    clear();
+}

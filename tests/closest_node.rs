@@ -148,3 +148,31 @@ fn test_returns_none_for_unwalkable_point() {
 
     clear();
 }
+
+#[test]
+fn test_hollow_obstacle_vertex_returns_none() {
+    let _lock = TEST_MUTEX.lock().unwrap();
+    clear();
+
+    let mut g = GData::default();
+    let main_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+
+    // Closed four-wall obstacle forms an unreachable inner cavity with corners at (113..135, -304..-299).
+    let geom = GGeometry {
+        x_lines: Some(vec![[104, -312, -296], [144, -312, -296]]),
+        y_lines: Some(vec![[-312, 104, 144], [-296, 104, 144]]),
+        ..Default::default()
+    };
+    g.geometry.insert("main".to_string(), geom);
+
+    prepare_map(&g, "main");
+
+    assert!(get_closest_node("main", 95.0, -315.0).is_some());
+    assert_eq!(get_closest_node("main", 113.0, -304.0), None);
+
+    clear();
+}
