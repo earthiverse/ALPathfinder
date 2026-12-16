@@ -181,6 +181,16 @@ impl Pathfinder {
         self.0.is_walkable(map_name, x, y)
     }
 
+    pub fn find_closest_walkable(
+        &self,
+        map_name: &str,
+        x: f32,
+        y: f32,
+        max_distance: Option<f32>,
+    ) -> Option<SafeWalkPoint> {
+        self.0.find_closest_walkable(map_name, x, y, max_distance)
+    }
+
     pub fn can_walk_path(&self, map_name: &str, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
         self.0.can_walk_path(map_name, x1, y1, x2, y2)
     }
@@ -313,6 +323,18 @@ pub fn get_path(
         Some(path) => serde_wasm_bindgen::to_value(&path).ok().unwrap(),
         None => JsValue::NULL,
     }
+}
+
+pub fn find_closest_walkable(
+    map_name: &str,
+    x: f32,
+    y: f32,
+    max_distance: Option<f32>,
+) -> Option<SafeWalkPoint> {
+    STATE
+        .read()
+        .unwrap()
+        .find_closest_walkable(map_name, x, y, max_distance)
 }
 
 #[wasm_bindgen(js_name = isWalkable, skip_typescript)]
