@@ -11,6 +11,16 @@ use crate::{PathNode, PathOptions};
 
 pub(crate) const TOWN_WARP_COST: f32 = 3.812;
 
+#[derive(Clone, Copy)]
+pub(crate) struct HeuristicTarget {
+    pub(crate) map_id: usize,
+    pub(crate) point: Point2<f32>,
+    pub(crate) radius: f32,
+    pub(crate) base_speed: f32,
+    pub(crate) is_bank_endpoint: bool,
+    pub(crate) can_use_town: bool,
+}
+
 #[inline]
 pub(crate) fn get_edge_cost(
     weight: &Edge,
@@ -186,44 +196,123 @@ impl PathfinderState {
             .collect()
     }
 
-    pub(crate) fn cross_map_heuristic(
+    fn town_point_for_map(&self, map_id: usize, can_use_town: bool) -> Option<Point2<f32>> {
+        if !can_use_town {
+            return None;
+        }
+        let town_node = self.map_by_id(map_id)?.town_spawn?;
+        Some(self.graph[town_node].point)
+    }
+
+    fn min_same_map_portal_cost(
+        &self,
+        map_id: usize,
+        current_point: Point2<f32>,
+        town_point: Option<Point2<f32>>,
+        target: &HeuristicTarget,
+    ) -> f32 {
+        let Some(exits) = self.map_by_id(map_id).map(|m| m.exits.as_slice()) else {
+            return f32::INFINITY;
+        };
+
+        let mut min_portal = f32::INFINITY;
+        for exit in exits {
+            if exit.target_map_id != map_id {
+                continue;
+            }
+            let mut walk_cost = exit.reach.min_walk_distance(current_point) / target.base_speed;
+            if let Some(tp) = town_point {
+                let via_town =
+                    TOWN_WARP_COST + exit.reach.min_walk_distance(tp) / target.base_speed;
+                walk_cost = walk_cost.min(via_town);
+            }
+            let penalty = if !target.is_bank_endpoint && exit.has_bank_penalty {
+                BANK_PENALTY
+            } else {
+                0.0
+            };
+            min_portal = min_portal.min(walk_cost + exit.cost + penalty);
+        }
+        min_portal
+    }
+
+    fn min_exit_detour_cost(
         &self,
         current_map_id: usize,
         current_point: Point2<f32>,
-        goal_map_id: usize,
-        base_speed: f32,
-        start_or_end_is_bank: bool,
-    ) -> f32 {
+        target: &HeuristicTarget,
+    ) -> Option<f32> {
         let map_count = self.maps.len();
-        let mut min_h = f32::MAX;
-        if let Some(exits) = self.map_by_id(current_map_id).map(|m| m.exits.as_slice()) {
-            for exit in exits {
-                if exit.target_map_id < map_count && goal_map_id < map_count {
-                    let rem = self.map_distances[exit.target_map_id * map_count + goal_map_id];
-                    if !rem.is_infinite() {
-                        let walk_cost = exit.reach.min_walk_distance(current_point) / base_speed;
-                        let penalty = if !start_or_end_is_bank && exit.has_bank_penalty {
-                            BANK_PENALTY
-                        } else {
-                            0.0
-                        };
-                        let h = walk_cost + exit.cost + penalty + rem;
-                        if h < min_h {
-                            min_h = h;
-                        }
-                    }
-                }
+        if current_map_id >= map_count || target.map_id >= map_count {
+            return None;
+        }
+        let exits = self.map_by_id(current_map_id)?.exits.as_slice();
+        let town_point = self.town_point_for_map(current_map_id, target.can_use_town);
+        let portal_cap =
+            self.min_same_map_portal_cost(current_map_id, current_point, town_point, target);
+
+        let mut min_h = f32::INFINITY;
+        for exit in exits {
+            if exit.target_map_id >= map_count {
+                continue;
+            }
+            let rem = self.map_distances[exit.target_map_id * map_count + target.map_id];
+            if rem.is_infinite() {
+                continue;
+            }
+
+            let mut reach_cost = exit.reach.min_walk_distance(current_point) / target.base_speed;
+            if let Some(tp) = town_point {
+                let via_town =
+                    TOWN_WARP_COST + exit.reach.min_walk_distance(tp) / target.base_speed;
+                reach_cost = reach_cost.min(via_town);
+            }
+            // Cap walk time to a cross-map exit if a same-map portal can teleport closer first
+            if exit.target_map_id != current_map_id {
+                reach_cost = reach_cost.min(portal_cap);
+            }
+
+            let penalty = if !target.is_bank_endpoint && exit.has_bank_penalty {
+                BANK_PENALTY
+            } else {
+                0.0
+            };
+            let h = reach_cost + exit.cost + penalty + rem;
+            if h < min_h {
+                min_h = h;
             }
         }
 
-        if min_h < f32::MAX {
-            min_h
-        } else if current_map_id < map_count && goal_map_id < map_count {
-            let d = self.map_distances[current_map_id * map_count + goal_map_id];
-            if d.is_infinite() { 0.0 } else { d }
-        } else {
-            0.0
+        min_h.is_finite().then_some(min_h)
+    }
+
+    pub(crate) fn estimate_to_goal(
+        &self,
+        current_map_id: usize,
+        current_point: Point2<f32>,
+        target: &HeuristicTarget,
+    ) -> f32 {
+        if current_map_id != target.map_id {
+            return self
+                .min_exit_detour_cost(current_map_id, current_point, target)
+                .unwrap_or(0.0);
         }
+
+        let walk_to_disk = |pt: Point2<f32>| -> f32 {
+            let dx = (target.point.x as f64) - (pt.x as f64);
+            let dy = (target.point.y as f64) - (pt.y as f64);
+            let dist = (dx * dx + dy * dy).sqrt() as f32;
+            (dist - target.radius).max(0.0) / target.base_speed
+        };
+
+        let mut min_h = walk_to_disk(current_point);
+        if let Some(tp) = self.town_point_for_map(current_map_id, target.can_use_town) {
+            min_h = min_h.min(TOWN_WARP_COST + walk_to_disk(tp));
+        }
+        if let Some(detour) = self.min_exit_detour_cost(current_map_id, current_point, target) {
+            min_h = min_h.min(detour);
+        }
+        min_h
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -337,23 +426,17 @@ impl PathfinderState {
             )
         };
 
+        let heuristic_target = HeuristicTarget {
+            map_id: graph[end_node].map_id,
+            point: graph[end_node].point,
+            radius: 0.0,
+            base_speed,
+            is_bank_endpoint: start_or_end_is_bank,
+            can_use_town: !avoid_town,
+        };
         let heuristic_fn = |node: NodeIndex| {
             let current = &graph[node];
-            let goal = &graph[end_node];
-
-            if current.map_id == goal.map_id {
-                let dx = goal.point.x - current.point.x;
-                let dy = goal.point.y - current.point.y;
-                return (dx * dx + dy * dy).sqrt() / base_speed;
-            }
-
-            self.cross_map_heuristic(
-                current.map_id,
-                current.point,
-                goal.map_id,
-                base_speed,
-                start_or_end_is_bank,
-            )
+            self.estimate_to_goal(current.map_id, current.point, &heuristic_target)
         };
 
         // A* pathfinding from start_node

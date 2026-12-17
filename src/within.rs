@@ -7,7 +7,9 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 use crate::PathNode;
-use crate::pathfinding::{TOWN_WARP_COST, build_path, get_edge_cost, simplify_path};
+use crate::pathfinding::{
+    HeuristicTarget, TOWN_WARP_COST, build_path, get_edge_cost, simplify_path,
+};
 use crate::state::{Cdt, Edge, PathfinderState};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
 
@@ -374,19 +376,17 @@ impl PathfinderState {
         terminal_goals: &FxHashMap<NodeIndex, (f32, Point2<f32>)>,
     ) -> Option<(f32, Vec<NodeIndex>, Point2<f32>)> {
         let graph = &self.graph;
+        let heuristic_target = HeuristicTarget {
+            map_id: end_map_id,
+            point: target,
+            radius,
+            base_speed,
+            is_bank_endpoint: start_or_end_is_bank,
+            can_use_town: !avoid_town,
+        };
         let heuristic_fn = |node_idx: NodeIndex| -> f32 {
             let current = &graph[node_idx];
-            if current.map_id == end_map_id {
-                let d = dist_f64(point_to_tuple(current.point), point_to_tuple(target)) as f32;
-                return (d - radius).max(0.0) / base_speed;
-            }
-            self.cross_map_heuristic(
-                current.map_id,
-                current.point,
-                end_map_id,
-                base_speed,
-                start_or_end_is_bank,
-            )
+            self.estimate_to_goal(current.map_id, current.point, &heuristic_target)
         };
 
         let mut open = BinaryHeap::new();

@@ -514,3 +514,295 @@ fn test_transporter_reach_subtracts_interaction_radius() {
         .expect("Expected path via transporter");
     assert!(path.iter().any(|n| n.method == "transport"));
 }
+
+#[test]
+fn test_intermediate_map_uses_town_warp_shortcut() {
+    let mut g = GData::default();
+
+    // Arriving at huge_mid spawn 1 (x = 3000) can town-warp to spawn 0 (x = 0) right at the exit door
+    let entry_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "slow_mid".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "huge_mid".to_string(),
+                spawn_to: 1,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("entry".to_string(), entry_map);
+    g.geometry.insert("entry".to_string(), GGeometry::default());
+
+    let slow_mid = GMap {
+        spawns: vec![[0.0, 0.0], [750.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 750.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "goal".to_string(),
+            spawn_to: 0,
+            spawn_from: 1,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("slow_mid".to_string(), slow_mid);
+    g.geometry
+        .insert("slow_mid".to_string(), GGeometry::default());
+
+    let huge_mid = GMap {
+        spawns: vec![[0.0, 0.0], [3000.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "goal".to_string(),
+            spawn_to: 0,
+            spawn_from: 0,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("huge_mid".to_string(), huge_mid);
+    g.geometry
+        .insert("huge_mid".to_string(), GGeometry::default());
+
+    let goal_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("goal".to_string(), goal_map);
+    g.geometry.insert("goal".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    // Check that town warp on huge_mid beats walking 750px across slow_mid
+    let allow_town_opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(false),
+        ..Default::default()
+    };
+    let town_path = pf
+        .get_path_nodes("entry", 0.0, 0.0, "goal", 0.0, 0.0, Some(&allow_town_opts))
+        .expect("Expected path using intermediate town warp");
+    assert!(
+        town_path
+            .iter()
+            .any(|n| n.map == "huge_mid" && n.method == "town")
+    );
+
+    // Check that disabling town warps switches back to slow_mid instead of walking 3000px on huge_mid
+    let avoid_town_opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(true),
+        ..Default::default()
+    };
+    let walk_path = pf
+        .get_path_nodes("entry", 0.0, 0.0, "goal", 0.0, 0.0, Some(&avoid_town_opts))
+        .expect("Expected path via slow_mid when town warp is disabled");
+    assert!(walk_path.iter().any(|n| n.map == "slow_mid"));
+    assert!(walk_path.iter().all(|n| n.method != "town"));
+}
+
+#[test]
+fn test_destination_map_uses_arrival_town_warp() {
+    let mut g = GData::default();
+
+    // Door directly into goal lands at x = 3000, where town warp jumps to (0, 0) near target (5, 0)
+    let entry_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "detour".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "goal".to_string(),
+                spawn_to: 1,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("entry".to_string(), entry_map);
+    g.geometry.insert("entry".to_string(), GGeometry::default());
+
+    let detour_map = GMap {
+        spawns: vec![[0.0, 0.0], [600.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 600.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "goal".to_string(),
+            spawn_to: 0,
+            spawn_from: 1,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("detour".to_string(), detour_map);
+    g.geometry
+        .insert("detour".to_string(), GGeometry::default());
+
+    let goal_map = GMap {
+        spawns: vec![[0.0, 0.0], [3000.0, 0.0], [0.0, 100.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("goal".to_string(), goal_map);
+    g.geometry.insert("goal".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(false),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("entry", 0.0, 0.0, "goal", 5.0, 0.0, Some(&opts))
+        .expect("Expected path using arrival town warp on goal");
+    assert!(path.iter().any(|n| n.map == "goal" && n.method == "town"));
+    assert!(path.iter().all(|n| n.map != "detour"));
+
+    let within_opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(false),
+        get_within: Some(15.0),
+        ..Default::default()
+    };
+    let within_path = pf
+        .get_path_nodes("entry", 0.0, 0.0, "goal", 5.0, 0.0, Some(&within_opts))
+        .expect("Expected within path using arrival town warp on goal");
+    assert!(
+        within_path
+            .iter()
+            .any(|n| n.map == "goal" && n.method == "town")
+    );
+    assert!(within_path.iter().all(|n| n.map != "detour"));
+}
+
+#[test]
+fn test_destination_map_uses_same_map_portal() {
+    let mut g = GData::default();
+
+    // Arriving at goal spawn 0 can step into a same-map portal door to spawn 1 at x = 3000
+    let entry_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "detour".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "goal".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("entry".to_string(), entry_map);
+    g.geometry.insert("entry".to_string(), GGeometry::default());
+
+    let detour_map = GMap {
+        spawns: vec![[0.0, 0.0], [800.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 800.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "goal".to_string(),
+            spawn_to: 1,
+            spawn_from: 1,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("detour".to_string(), detour_map);
+    g.geometry
+        .insert("detour".to_string(), GGeometry::default());
+
+    let goal_map = GMap {
+        spawns: vec![[0.0, 0.0], [3000.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "goal".to_string(),
+            spawn_to: 1,
+            spawn_from: 0,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("goal".to_string(), goal_map);
+    g.geometry.insert("goal".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(true),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("entry", 0.0, 0.0, "goal", 3000.0, 0.0, Some(&opts))
+        .expect("Expected path using same-map portal on goal");
+    assert!(path.iter().all(|n| n.map != "detour"));
+}
