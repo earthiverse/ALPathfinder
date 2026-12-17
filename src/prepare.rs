@@ -11,7 +11,7 @@ use std::mem;
 
 use crate::g::GData;
 use crate::state::{
-    BANK_PENALTY, CDT, CdtVertex, CheatPath, Edge, MapData, MapExit, Node, OutgoingLink,
+    BANK_PENALTY, Cdt, CdtVertex, CheatPath, Edge, MapData, MapExit, Node, OutgoingLink,
     PathfinderState, point_key,
 };
 use crate::walkability::is_walkable_grid;
@@ -37,7 +37,7 @@ fn get_or_add_local_node(
     })
 }
 
-fn flood_fill_holes(triangulation: &mut CDT, spawn_points: Vec<FixedVertexHandle>) {
+fn flood_fill_holes(triangulation: &mut Cdt, spawn_points: Vec<FixedVertexHandle>) {
     let mut queue: VecDeque<FixedDirectedEdgeHandle> = VecDeque::new();
 
     for vertex in spawn_points {
@@ -194,7 +194,7 @@ impl PathfinderState {
 
         clip.execute(ClipType::Union, FillRule::NonZero, &mut sol, None);
 
-        let mut triangulation: CDT = ConstrainedDelaunayTriangulation::new();
+        let mut triangulation: Cdt = ConstrainedDelaunayTriangulation::new();
         let mut local_nodes: FxHashMap<[u32; 2], NodeIndex> = HashMap::with_hasher(FxBuildHasher);
         let mut map_nodes: Vec<NodeIndex> = Vec::new();
 
@@ -285,9 +285,9 @@ impl PathfinderState {
             }
 
             let edge = if door.requires_key {
-                Edge::ENTER(Box::new((door.spawn_to, door.key.clone())))
+                Edge::Enter(Box::new((door.spawn_to, door.key.clone())))
             } else {
-                Edge::DOOR(door.spawn_to)
+                Edge::Door(door.spawn_to)
             };
 
             let mut source_nodes: Vec<NodeIndex> = triangulation
@@ -367,7 +367,7 @@ impl PathfinderState {
                             origin_point: point,
                             target_map: destination_map_name.clone(),
                             target_spawn: destination_spawn_index as usize,
-                            edge: Edge::TRANSPORT(destination_spawn_index),
+                            edge: Edge::Transport(destination_spawn_index),
                             exit_cost: 3.2,
                         });
                     }
@@ -386,7 +386,7 @@ impl PathfinderState {
                 origin_point: Point2::new(0.0, 0.0),
                 target_map: "main".to_string(),
                 target_spawn: 0,
-                edge: Edge::LEAVE(0),
+                edge: Edge::Leave(0),
                 exit_cost: 0.812,
             });
         }
@@ -410,7 +410,7 @@ impl PathfinderState {
             for &spawn_node_index in spawn_nodes.iter().skip(1) {
                 if spawn_node_index != town_spawn_index {
                     self.graph
-                        .add_edge(spawn_node_index, town_spawn_index, Edge::TOWN);
+                        .add_edge(spawn_node_index, town_spawn_index, Edge::Town);
                 }
             }
         }
@@ -432,8 +432,8 @@ impl PathfinderState {
             let dy = pos2.y - pos1.y;
             let dist = (dx * dx + dy * dy).sqrt();
 
-            self.graph.add_edge(p1_index, p2_index, Edge::WALK(dist));
-            self.graph.add_edge(p2_index, p1_index, Edge::WALK(dist));
+            self.graph.add_edge(p1_index, p2_index, Edge::Walk(dist));
+            self.graph.add_edge(p2_index, p1_index, Edge::Walk(dist));
         }
 
         self.maps[map_id] = Some(MapData {
@@ -479,8 +479,8 @@ impl PathfinderState {
         let dy = cp.y2 - cp.y1;
         let dist = (dx * dx + dy * dy).sqrt();
 
-        self.graph.add_edge(node_a, node_b, Edge::WALK(dist));
-        self.graph.add_edge(node_b, node_a, Edge::WALK(dist));
+        self.graph.add_edge(node_a, node_b, Edge::Walk(dist));
+        self.graph.add_edge(node_b, node_a, Edge::Walk(dist));
     }
 
     fn ensure_connected_point_on_map(&mut self, map_id: usize, point: Point2<f32>) -> NodeIndex {
@@ -526,8 +526,8 @@ impl PathfinderState {
             let dx = anchor_pos.x - point.x;
             let dy = anchor_pos.y - point.y;
             let dist = (dx * dx + dy * dy).sqrt();
-            self.graph.add_edge(new_idx, anchor_idx, Edge::WALK(dist));
-            self.graph.add_edge(anchor_idx, new_idx, Edge::WALK(dist));
+            self.graph.add_edge(new_idx, anchor_idx, Edge::Walk(dist));
+            self.graph.add_edge(anchor_idx, new_idx, Edge::Walk(dist));
         }
         new_idx
     }

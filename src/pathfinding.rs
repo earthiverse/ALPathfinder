@@ -22,10 +22,10 @@ pub(crate) fn get_edge_cost(
     maps: &[Option<MapData>],
 ) -> f32 {
     match weight {
-        Edge::WALK(dist) => *dist / base_speed,
-        Edge::TRANSPORT(_) => 3.2,
-        Edge::TOWN => TOWN_WARP_COST,
-        Edge::DOOR(_) => {
+        Edge::Walk(dist) => *dist / base_speed,
+        Edge::Transport(_) => 3.2,
+        Edge::Town => TOWN_WARP_COST,
+        Edge::Door(_) => {
             let mut cost = 0.812;
             if start_or_end_is_bank {
                 return cost;
@@ -43,8 +43,8 @@ pub(crate) fn get_edge_cost(
             }
             cost
         }
-        Edge::ENTER(_) => 0.812,
-        Edge::LEAVE(_) => 0.812,
+        Edge::Enter(_) => 0.812,
+        Edge::Leave(_) => 0.812,
     }
 }
 
@@ -227,6 +227,7 @@ impl PathfinderState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_path_nodes(
         &self,
         map_from_name: &str,
@@ -324,12 +325,12 @@ impl PathfinderState {
 
         // Reject every transition *into* an avoided map, and optionally avoid town warp
         let search_graph = EdgeFiltered::from_fn(graph, |edge| {
-            if avoid_town && matches!(edge.weight(), Edge::TOWN) {
+            if avoid_town && matches!(edge.weight(), Edge::Town) {
                 return false;
             }
             avoided_map_vec
                 .get(graph[edge.target()].map_id)
-                .map_or(true, |&avoided| !avoided)
+                .is_none_or(|&avoided| !avoided)
         });
 
         let edge_cost_fn = |edge: EdgeReference<Edge>| {
@@ -368,35 +369,31 @@ impl PathfinderState {
         let mut town_warp_first = false;
 
         // Check if town warping directly from start_node yields a faster path
-        if !avoid_town {
-            let town_spawn_opt = self.map_by_id(start_map_id).and_then(|m| m.town_spawn);
+        if !avoid_town
+            && let Some(town_spawn) = self.map_by_id(start_map_id).and_then(|m| m.town_spawn)
+            && town_spawn != start_node
+        {
+            let walk_cost = best_result.as_ref().map(|(cost, _)| *cost).unwrap_or(f32::MAX);
 
-            if let Some(town_spawn) = town_spawn_opt {
-                if town_spawn != start_node {
-                    let walk_cost = best_result.as_ref().map(|(cost, _)| *cost).unwrap_or(f32::MAX);
-
-                    if TOWN_WARP_COST < walk_cost {
-                        if let Some((from_town_cost, mut town_path)) = astar(
-                            &search_graph,
-                            town_spawn,
-                            |node| node == end_node,
-                            edge_cost_fn,
-                            heuristic_fn,
-                        ) {
-                            if TOWN_WARP_COST + from_town_cost < walk_cost {
-                                let mut full_path = vec![start_node];
-                                full_path.append(&mut town_path);
-                                best_result = Some((TOWN_WARP_COST + from_town_cost, full_path));
-                                town_warp_first = true;
-                            }
-                        }
-                    }
-                }
+            if TOWN_WARP_COST < walk_cost
+                && let Some((from_town_cost, mut town_path)) = astar(
+                    &search_graph,
+                    town_spawn,
+                    |node| node == end_node,
+                    edge_cost_fn,
+                    heuristic_fn,
+                )
+                && TOWN_WARP_COST + from_town_cost < walk_cost
+            {
+                let mut full_path = vec![start_node];
+                full_path.append(&mut town_path);
+                best_result = Some((TOWN_WARP_COST + from_town_cost, full_path));
+                town_warp_first = true;
             }
         }
 
-        match best_result {
-            Some((_cost, path)) => Some(simplify_path(
+        best_result.map(|(_cost, path)| {
+            simplify_path(
                 self,
                 &build_path(
                     self,
@@ -409,9 +406,8 @@ impl PathfinderState {
                     town_warp_first,
                     avoid_town,
                 ),
-            )),
-            None => None, // No path found
-        }
+            )
+        })
     }
 }
 
@@ -494,11 +490,11 @@ pub(crate) fn build_path(
             // Get the method from the edge leading TO this node
             let edge = if i > 0 {
                 if i == 1 && town_warp_first {
-                    Some(&Edge::TOWN)
+                    Some(&Edge::Town)
                 } else {
                     graph
                         .edges_connecting(path[i - 1], idx)
-                        .filter(|e| !avoid_town || !matches!(e.weight(), Edge::TOWN))
+                        .filter(|e| !avoid_town || !matches!(e.weight(), Edge::Town))
                         .min_by(|e1, e2| {
                             let c1 = get_edge_cost(
                                 e1.weight(),
@@ -534,22 +530,22 @@ pub(crate) fn build_path(
                 x: node.point.x,
                 y: node.point.y,
                 method: match edge {
-                    Some(Edge::TOWN) => "town",
-                    Some(Edge::DOOR(_)) => "door",
-                    Some(Edge::TRANSPORT(_)) => "transport",
-                    Some(Edge::ENTER(_)) => "enter",
-                    Some(Edge::LEAVE(_)) => "leave",
+                    Some(Edge::Town) => "town",
+                    Some(Edge::Door(_)) => "door",
+                    Some(Edge::Transport(_)) => "transport",
+                    Some(Edge::Enter(_)) => "enter",
+                    Some(Edge::Leave(_)) => "leave",
                     _ => "move",
                 },
                 spawn: match edge {
-                    Some(Edge::DOOR(spawn) | Edge::TRANSPORT(spawn) | Edge::LEAVE(spawn)) => {
+                    Some(Edge::Door(spawn) | Edge::Transport(spawn) | Edge::Leave(spawn)) => {
                         Some(*spawn)
                     }
-                    Some(Edge::ENTER(data)) => Some(data.0),
+                    Some(Edge::Enter(data)) => Some(data.0),
                     _ => None,
                 },
                 key: match edge {
-                    Some(Edge::ENTER(data)) => data.1.clone(),
+                    Some(Edge::Enter(data)) => data.1.clone(),
                     _ => None,
                 },
             }
@@ -559,7 +555,7 @@ pub(crate) fn build_path(
     // Add the final node
     if path_nodes
         .last()
-        .map_or(true, |n| n.x != x_to || n.y != y_to || n.map != map_to_name)
+        .is_none_or(|n| n.x != x_to || n.y != y_to || n.map != map_to_name)
     {
         path_nodes.push(PathNode {
             map: map_to_name.to_string(),

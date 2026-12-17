@@ -27,7 +27,7 @@ impl HasPosition for CdtVertex {
     }
 }
 
-pub(crate) type CDT = ConstrainedDelaunayTriangulation<
+pub(crate) type Cdt = ConstrainedDelaunayTriangulation<
     CdtVertex,
     (),
     EdgeData,
@@ -57,12 +57,12 @@ impl std::hash::Hash for Node {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Edge {
-    WALK(f32),
-    TOWN,
-    DOOR(u8),
-    TRANSPORT(u8),
-    ENTER(Box<(u8, Option<String>)>),
-    LEAVE(u8),
+    Walk(f32),
+    Town,
+    Door(u8),
+    Transport(u8),
+    Enter(Box<(u8, Option<String>)>),
+    Leave(u8),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,7 +94,7 @@ pub(crate) struct OutgoingLink {
 pub(crate) struct MapData {
     pub(crate) name: String,
     pub(crate) is_bank: bool,
-    pub(crate) grid: CDT,
+    pub(crate) grid: Cdt,
     pub(crate) nodes: Vec<NodeIndex>,
     pub(crate) spawn_nodes: Vec<NodeIndex>,
     pub(crate) town_spawn: Option<NodeIndex>,
@@ -147,11 +147,11 @@ impl PathfinderState {
         self.map_by_id(map_id).is_some_and(|m| m.is_bank)
     }
 
-    pub(crate) fn grid_by_id(&self, map_id: usize) -> Option<&CDT> {
+    pub(crate) fn grid_by_id(&self, map_id: usize) -> Option<&Cdt> {
         self.map_by_id(map_id).map(|m| &m.grid)
     }
 
-    pub(crate) fn grid_by_name(&self, map_name: &str) -> Option<&CDT> {
+    pub(crate) fn grid_by_name(&self, map_name: &str) -> Option<&Cdt> {
         let &map_id = self.map_indices.get(map_name)?;
         self.grid_by_id(map_id)
     }

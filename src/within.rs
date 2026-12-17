@@ -8,7 +8,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 use crate::PathNode;
 use crate::pathfinding::{TOWN_WARP_COST, build_path, get_edge_cost, simplify_path};
-use crate::state::{CDT, Edge, PathfinderState};
+use crate::state::{Cdt, Edge, PathfinderState};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
 
 #[inline]
@@ -153,14 +153,14 @@ fn closest_point_on_segment_in_disk_f64(
     Some((q.0, q.1, dist_sq_f64(q, from)))
 }
 
-fn is_valid_within_point(grid: &CDT, q: Point2<f32>, target: (f64, f64), radius: f64) -> bool {
+fn is_valid_within_point(grid: &Cdt, q: Point2<f32>, target: (f64, f64), radius: f64) -> bool {
     dist_f64(point_to_tuple(q), target) <= radius
         && is_walkable_grid(grid, q.x, q.y)
         && is_walkable_grid(grid, q.x.trunc(), q.y.trunc())
 }
 
 fn ensure_walkable_in_disk(
-    grid: &CDT,
+    grid: &Cdt,
     face: FixedFaceHandle<InnerTag>,
     qx: f64,
     qy: f64,
@@ -198,7 +198,7 @@ fn ensure_walkable_in_disk(
 }
 
 fn closest_point_in_face_and_disk(
-    grid: &CDT,
+    grid: &Cdt,
     face: FixedFaceHandle<InnerTag>,
     from: Point2<f32>,
     target: Point2<f32>,
@@ -245,7 +245,7 @@ fn closest_point_in_face_and_disk(
 // Local disk face search
 
 fn collect_walkable_faces_in_disk(
-    grid: &CDT,
+    grid: &Cdt,
     target: Point2<f32>,
     radius: f32,
 ) -> Vec<FixedFaceHandle<InnerTag>> {
@@ -430,7 +430,7 @@ impl PathfinderState {
             }
 
             for edge in graph.edges(u) {
-                if avoid_town && matches!(edge.weight(), Edge::TOWN) {
+                if avoid_town && matches!(edge.weight(), Edge::Town) {
                     continue;
                 }
                 let v = edge.target();
@@ -717,7 +717,7 @@ fn move_node(map_name: &str, pt: Point2<f32>) -> PathNode {
 }
 
 fn find_direct_within_point(
-    grid: &CDT,
+    grid: &Cdt,
     walkable_faces: &[FixedFaceHandle<InnerTag>],
     from: Point2<f32>,
     target: Point2<f32>,
@@ -752,7 +752,7 @@ fn find_direct_within_point(
 }
 
 fn refine_within_path(
-    end_grid: &CDT,
+    end_grid: &Cdt,
     mut path: Vec<PathNode>,
     walkable_faces: &[FixedFaceHandle<InnerTag>],
     map_to_name: &str,

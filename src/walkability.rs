@@ -5,10 +5,10 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::SafeWalkPoint;
-use crate::state::{CDT, PathfinderState};
+use crate::state::{Cdt, PathfinderState};
 
 #[inline]
-pub(crate) fn is_walkable_face_handle(grid: &CDT, face: FixedFaceHandle<InnerTag>) -> bool {
+pub(crate) fn is_walkable_face_handle(grid: &Cdt, face: FixedFaceHandle<InnerTag>) -> bool {
     // Wall boundary edges are marked reachable during flood fill; require a non-constraint
     // reachable edge so triangles inside a wall polygon are not treated as walkable.
     grid.face(face).adjacent_edges().iter().any(|e| {
@@ -19,7 +19,7 @@ pub(crate) fn is_walkable_face_handle(grid: &CDT, face: FixedFaceHandle<InnerTag
 }
 
 #[inline]
-pub(crate) fn is_walkable_vertex_handle(grid: &CDT, vertex: FixedVertexHandle) -> bool {
+pub(crate) fn is_walkable_vertex_handle(grid: &Cdt, vertex: FixedVertexHandle) -> bool {
     // Maps with one spawn or collinear spawns have no inner triangles for flood fill.
     if grid.all_vertices_on_line() {
         return true;
@@ -31,7 +31,7 @@ pub(crate) fn is_walkable_vertex_handle(grid: &CDT, vertex: FixedVertexHandle) -
 }
 
 #[inline]
-pub(crate) fn is_walkable_grid(grid: &CDT, x: f32, y: f32) -> bool {
+pub(crate) fn is_walkable_grid(grid: &Cdt, x: f32, y: f32) -> bool {
     if !x.is_finite() || !y.is_finite() {
         return false;
     }
@@ -51,7 +51,7 @@ pub(crate) fn is_walkable_grid(grid: &CDT, x: f32, y: f32) -> bool {
     }
 }
 
-pub(crate) fn can_walk_segment_on_grid(grid: &CDT, p1: Point2<f32>, p2: Point2<f32>) -> bool {
+pub(crate) fn can_walk_segment_on_grid(grid: &Cdt, p1: Point2<f32>, p2: Point2<f32>) -> bool {
     if p1 == p2 {
         return is_walkable_grid(grid, p1.x, p1.y);
     }
@@ -104,7 +104,7 @@ pub(crate) fn can_walk_segment_on_grid(grid: &CDT, p1: Point2<f32>, p2: Point2<f
     true
 }
 
-fn can_leave_vertex_toward(grid: &CDT, vertex: FixedVertexHandle, target: Point2<f32>) -> bool {
+fn can_leave_vertex_toward(grid: &Cdt, vertex: FixedVertexHandle, target: Point2<f32>) -> bool {
     for out_edge in grid.vertex(vertex).out_edges() {
         let side = out_edge.side_query(target);
         if side.is_on_line() && !out_edge.project_point(target).is_before_edge() {
@@ -121,7 +121,7 @@ fn can_leave_vertex_toward(grid: &CDT, vertex: FixedVertexHandle, target: Point2
 }
 
 fn clamp_ray_to_blocking_edge(
-    grid: &CDT,
+    grid: &Cdt,
     p1: Point2<f32>,
     p2: Point2<f32>,
     edge_handle: FixedDirectedEdgeHandle,
@@ -167,7 +167,7 @@ fn clamp_ray_to_blocking_edge(
     p1
 }
 
-fn raycast_safe_walk(grid: &CDT, p1: Point2<f32>, p2: Point2<f32>) -> Point2<f32> {
+fn raycast_safe_walk(grid: &Cdt, p1: Point2<f32>, p2: Point2<f32>) -> Point2<f32> {
     for intersection in LineIntersectionIterator::new(grid, p1, p2) {
         match intersection {
             Intersection::VertexIntersection(vertex) => {
@@ -227,7 +227,7 @@ fn raycast_safe_walk(grid: &CDT, p1: Point2<f32>, p2: Point2<f32>) -> Point2<f32
 }
 
 #[inline]
-pub(crate) fn is_fully_walkable_grid(grid: &CDT, x: f32, y: f32) -> bool {
+pub(crate) fn is_fully_walkable_grid(grid: &Cdt, x: f32, y: f32) -> bool {
     is_walkable_grid(grid, x, y) && is_walkable_grid(grid, x.trunc(), y.trunc())
 }
 
@@ -326,7 +326,7 @@ fn closest_point_on_triangle_f64(
 }
 
 fn ensure_fully_walkable_in_face(
-    grid: &CDT,
+    grid: &Cdt,
     face: FixedFaceHandle<InnerTag>,
     query: (f64, f64),
     raw: (f64, f64),
@@ -430,7 +430,7 @@ fn push_face_candidate(
 }
 
 fn find_closest_walkable_on_grid(
-    grid: &CDT,
+    grid: &Cdt,
     x: f32,
     y: f32,
     max_distance: Option<f32>,
@@ -621,7 +621,7 @@ impl PathfinderState {
 
     pub(crate) fn is_cheat_path_match(
         &self,
-        grid: &CDT,
+        grid: &Cdt,
         map_name: &str,
         x1: i32,
         y1: i32,
@@ -650,7 +650,7 @@ impl PathfinderState {
 
     pub(crate) fn can_walk_path_on_grid(
         &self,
-        grid: &CDT,
+        grid: &Cdt,
         map_name: &str,
         x1: i32,
         y1: i32,
