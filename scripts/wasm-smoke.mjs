@@ -1,0 +1,383 @@
+import assert from "node:assert/strict";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, test } from "node:test";
+import * as ALPathfinder from "../pkg/alpathfinder.js";
+
+const pkgJsonUrl = new URL("../pkg/package.json", import.meta.url);
+const pkgDtsUrl = new URL("../pkg/alpathfinder.d.ts", import.meta.url);
+const liveDataUrl = "https://adventure.land/data.js";
+const liveCachePath = join(tmpdir(), "alpathfinder-adventureland-data.js");
+// Reuse the downloaded data.js file for 24 hours across local test runs
+const liveCacheMaxAgeMs = 24 * 60 * 60 * 1000;
+
+function extractDataJsJson(rawText) {
+  // Strip the leading "var G = " assignment and trailing semicolon so JSON.parse can read it safely
+  const prefixMatch = rawText.match(/^\s*var\s+G\s*=\s*/);
+  if (!prefixMatch) {
+    return null;
+  }
+  return rawText.slice(prefixMatch[0].length).replace(/;?\s*$/, "");
+}
+
+async function loadLiveGJsonText() {
+  try {
+    const cacheStats = statSync(liveCachePath);
+    const ageMs = Date.now() - cacheStats.mtimeMs;
+    if (ageMs >= 0 && ageMs < liveCacheMaxAgeMs) {
+      const cachedText = readFileSync(liveCachePath, "utf8");
+      const cachedJson = extractDataJsJson(cachedText);
+      if (cachedJson !== null) {
+        return { isAvailable: true, jsonText: cachedJson };
+      }
+    }
+  } catch {
+    // No usable cache file yet; download fresh data.js below
+  }
+
+  let response;
+  try {
+    response = await fetch(liveDataUrl, {
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      isAvailable: false,
+      reason: `network request failed (${message})`,
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      isAvailable: false,
+      reason: `HTTP ${response.status} from ${liveDataUrl}`,
+    };
+  }
+
+  let rawText;
+  try {
+    rawText = await response.text();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      isAvailable: false,
+      reason: `reading response body failed (${message})`,
+    };
+  }
+
+  const jsonText = extractDataJsJson(rawText);
+  if (jsonText === null) {
+    return {
+      isAvailable: false,
+      reason: `response from ${liveDataUrl} did not start with var G`,
+    };
+  }
+
+  try {
+    const tempCachePath = `${liveCachePath}.${process.pid}.tmp`;
+    writeFileSync(tempCachePath, rawText, "utf8");
+    renameSync(tempCachePath, liveCachePath);
+  } catch {
+    // Keep running in memory if tmpdir cannot be written
+  }
+
+  return { isAvailable: true, jsonText };
+}
+
+function createFixtureG() {
+  return {
+    version: 1,
+    npcs: {},
+    geometry: {
+      main: {
+        min_x: -100,
+        max_x: 200,
+        min_y: -100,
+        max_y: 100,
+        // Vertical wall at x = 50 splits main into two disconnected rooms
+        x_lines: [
+          [-100, -100, 100],
+          [50, -100, 100],
+          [200, -100, 100],
+        ],
+        y_lines: [
+          [-100, -100, 200],
+          [100, -100, 200],
+        ],
+      },
+      cave: {
+        min_x: -50,
+        max_x: 50,
+        min_y: -50,
+        max_y: 50,
+        x_lines: [
+          [-50, -50, 50],
+          [50, -50, 50],
+        ],
+        y_lines: [
+          [-50, -50, 50],
+          [50, -50, 50],
+        ],
+      },
+      skipped: {
+        min_x: -50,
+        max_x: 50,
+        min_y: -50,
+        max_y: 50,
+        x_lines: [
+          [-50, -50, 50],
+          [50, -50, 50],
+        ],
+        y_lines: [
+          [-50, -50, 50],
+          [50, -50, 50],
+        ],
+      },
+    },
+    maps: {
+      main: {
+        name: "Main",
+        spawns: [
+          [0, 0],
+          [120, 0],
+        ],
+        doors: [[0, 0, 10, 10, "cave", 0, 0]],
+      },
+      cave: {
+        name: "Cave",
+        spawns: [[0, 0]],
+        doors: [],
+      },
+      skipped: {
+        name: "Skipped",
+        spawns: [[0, 0]],
+        doors: [],
+      },
+    },
+  };
+}
+
+beforeEach(() => {
+  ALPathfinder.clear();
+});
+
+test("package declares typed-adventureland peer dependency", () => {
+  const pkgRaw = readFileSync(pkgJsonUrl, "utf8");
+  const pkg = JSON.parse(pkgRaw);
+
+  assert.equal(pkg.dependencies, undefined);
+  assert.deepEqual(pkg.peerDependencies, {
+    "typed-adventureland": ">=0.0.57",
+  });
+});
+
+test("types match exported WASM functions", () => {
+  const dts = readFileSync(pkgDtsUrl, "utf8");
+
+  assert.match(dts, /export function clear\(\): void;/);
+  assert.match(dts, /export function prepareMap\(g: GData, map: MapKey\): boolean;/);
+  assert.doesNotMatch(dts, /"unknown"/);
+});
+
+test("prepare skips excluded maps", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepare(g, ["skipped"]);
+
+  assert.equal(ALPathfinder.isWalkable("main", 0, 0), true);
+  assert.equal(ALPathfinder.isWalkable("skipped", 0, 0), false);
+});
+
+test("prepare rejects non-array exclude list", () => {
+  const g = createFixtureG();
+
+  assert.throws(() => {
+    ALPathfinder.prepare(g, "skipped");
+  });
+});
+
+test("prepareMap returns true when loaded", () => {
+  const g = createFixtureG();
+  const wasLoaded = ALPathfinder.prepareMap(g, "cave");
+
+  assert.equal(wasLoaded, true);
+  assert.equal(ALPathfinder.isWalkable("cave", 0, 0), true);
+});
+
+test("prepareMap returns false when missing", () => {
+  const g = createFixtureG();
+  const wasLoaded = ALPathfinder.prepareMap(g, "unknown_map");
+
+  assert.equal(wasLoaded, false);
+});
+
+test("removeMap unloads a prepared map", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepareMap(g, "cave");
+  ALPathfinder.removeMap("cave");
+
+  assert.equal(ALPathfinder.isWalkable("cave", 0, 0), false);
+});
+
+test("getPath crosses door into target", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepare(g);
+
+  const path = ALPathfinder.getPath("main", 0, 0, "cave", 10, 10, { speed: 60 });
+
+  assert.notEqual(path, null);
+  const doorStep = path.find((step) => step.method === "door");
+  assert.deepEqual(doorStep, {
+    map: "cave",
+    x: 0,
+    y: 0,
+    method: "door",
+    spawn: 0,
+  });
+  assert.deepEqual(path.at(-1), {
+    map: "cave",
+    x: 10,
+    y: 10,
+    method: "move",
+  });
+});
+
+test("getPath accepts numeric speed shorthand", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepare(g);
+
+  const path = ALPathfinder.getPath("main", 0, 0, "main", 30, 0, 80);
+
+  assert.deepEqual(path, [
+    {
+      map: "main",
+      x: 30,
+      y: 0,
+      method: "move",
+    },
+  ]);
+});
+
+test("getPath rejects invalid options shape", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepare(g);
+
+  assert.throws(() => {
+    ALPathfinder.getPath("main", 0, 0, "main", 30, 0, { avoidMaps: "cave" });
+  });
+});
+
+test("findClosestWalkable projects out of wall", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepareMap(g, "main");
+
+  // (46, 0) sits inside the x = 50 wall strip (41..59), 5 units from x = 41
+  const point = ALPathfinder.findClosestWalkable("main", 46, 0);
+  const capped = ALPathfinder.findClosestWalkable("main", 46, 0, 3);
+
+  assert.deepEqual(point, { map: "main", x: 41, y: 0 });
+  assert.equal(capped, null);
+});
+
+test("getSafeWalkTo stops at blocking wall", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepareMap(g, "main");
+
+  const safePoint = ALPathfinder.getSafeWalkTo("main", 0, 0, 100, 0);
+
+  assert.deepEqual(safePoint, { map: "main", x: 41, y: 0 });
+});
+
+test("addCheatPath bridges blocked wall", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepareMap(g, "main");
+
+  assert.equal(ALPathfinder.canWalkPath("main", 0, 0, 120, 0), false);
+  assert.equal(
+    ALPathfinder.getPath("main", 0, 0, "main", 120, 0, { avoidTown: true }),
+    null,
+  );
+
+  ALPathfinder.addCheatPath("main", 0, 0, 120, 0);
+
+  assert.equal(ALPathfinder.canWalkPath("main", 0, 0, 120, 0), true);
+  const path = ALPathfinder.getPath("main", 0, 0, "main", 120, 0, {
+    avoidTown: true,
+  });
+  assert.notEqual(path, null);
+  assert.deepEqual(path.at(-1), {
+    map: "main",
+    x: 120,
+    y: 0,
+    method: "move",
+  });
+});
+
+test("clear resets loaded map state", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepareMap(g, "main");
+  ALPathfinder.addCheatPath("main", 0, 0, 120, 0);
+
+  ALPathfinder.clear();
+
+  assert.equal(ALPathfinder.isWalkable("main", 0, 0), false);
+  assert.equal(ALPathfinder.canWalkPath("main", 0, 0, 120, 0), false);
+});
+
+test("live data.js prepares world routes", async (t) => {
+  const liveResult = await loadLiveGJsonText();
+  if (!liveResult.isAvailable) {
+    console.warn(`Skipping live data.js check: ${liveResult.reason}`);
+    t.skip(liveResult.reason);
+    return;
+  }
+
+  const liveG = JSON.parse(liveResult.jsonText);
+  const ignoreMaps = [
+    "abtesting",
+    "bank_b",
+    "bank_u",
+    "cgallery",
+    "d2",
+    "d_e",
+    "duelland",
+    "shellsisland",
+    "ship0",
+    "test",
+    "old_bank",
+    "old_main",
+    "original_main",
+    "resort",
+    "resort_e",
+  ];
+
+  ALPathfinder.prepare(liveG, ignoreMaps);
+
+  const [mainX, mainY] = liveG.maps.main.spawns[0];
+  const [spookyX, spookyY] = liveG.maps.spookytown.spawns[0];
+
+  assert.equal(ALPathfinder.isWalkable("main", mainX, mainY), true);
+
+  const path = ALPathfinder.getPath(
+    "main",
+    mainX,
+    mainY,
+    "spookytown",
+    spookyX,
+    spookyY,
+    { speed: 50 },
+  );
+  assert.notEqual(path, null);
+  const hasTransition = path.some(
+    (step) => step.method === "door" || step.method === "transport",
+  );
+  assert.equal(hasTransition, true);
+  // Reaching spawns[0] may finish via town warp, transport, door, or walking depending on map layout
+  const finalStep = path.at(-1);
+  assert.notEqual(finalStep, undefined);
+  assert.equal(finalStep.map, "spookytown");
+  assert.equal(finalStep.x, spookyX);
+  assert.equal(finalStep.y, spookyY);
+});
+

@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Format, Clippy, Test, and WASM Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - name: Check Rust formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy on native targets
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run Clippy on WASM target
+        run: cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test
+
+      - name: Build WASM package
+        run: make build
+
+      - name: Run Node WASM smoke test
+        run: node scripts/wasm-smoke.mjs
