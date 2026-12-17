@@ -159,6 +159,15 @@ function createFixtureG() {
   };
 }
 
+function defineThrowingGetter(target, key) {
+  Object.defineProperty(target, key, {
+    enumerable: true,
+    get() {
+      throw new Error(`Unexpected read of ${key}`);
+    },
+  });
+}
+
 beforeEach(() => {
   ALPathfinder.clear();
 });
@@ -210,6 +219,59 @@ test("prepareMap returns false when missing", () => {
   const wasLoaded = ALPathfinder.prepareMap(g, "unknown_map");
 
   assert.equal(wasLoaded, false);
+});
+
+test("prepareMap skips untouched maps", () => {
+  const g = createFixtureG();
+  // Fail if prepareMap touches unrelated maps or NPC definitions
+  defineThrowingGetter(g.maps, "main");
+  defineThrowingGetter(g.geometry, "main");
+  defineThrowingGetter(g.npcs, "unused_npc");
+  defineThrowingGetter(g.npcs, "transporter");
+
+  const wasLoaded = ALPathfinder.prepareMap(g, "cave");
+
+  assert.equal(wasLoaded, true);
+  assert.equal(ALPathfinder.isWalkable("cave", 0, 0), true);
+});
+
+test("prepareMap wires transporter routes", () => {
+  const g = createFixtureG();
+  g.maps.main.doors = [];
+  g.maps.main.npcs = [{ id: "transporter", position: [0, 0] }];
+  g.npcs.transporter = { places: { cave: 0, main: 0 } };
+  // Non-transporter NPCs should stay untouched when loading transporter places
+  defineThrowingGetter(g.npcs, "unused_npc");
+
+  assert.equal(ALPathfinder.prepareMap(g, "main"), true);
+  assert.equal(ALPathfinder.prepareMap(g, "cave"), true);
+
+  const path = ALPathfinder.getPath("main", 0, 0, "cave", 10, 10, { speed: 60 });
+  assert.notEqual(path, null);
+  const transportStep = path.find((step) => step.method === "transport");
+  assert.deepEqual(transportStep, {
+    map: "cave",
+    x: 0,
+    y: 0,
+    method: "transport",
+    spawn: 0,
+  });
+});
+
+test("prepareMap ignores inherited prototype keys", () => {
+  assert.equal(ALPathfinder.prepareMap(createFixtureG(), "toString"), false);
+});
+
+test("prepareMap rejects invalid G container", () => {
+  ALPathfinder.prepareMap(createFixtureG(), "cave");
+
+  assert.throws(() => {
+    ALPathfinder.prepareMap(null, "cave");
+  });
+  assert.throws(() => {
+    ALPathfinder.prepareMap({ maps: [], geometry: {} }, "cave");
+  });
+  assert.equal(ALPathfinder.isWalkable("cave", 0, 0), true);
 });
 
 test("removeMap unloads a prepared map", () => {

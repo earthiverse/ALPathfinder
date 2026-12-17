@@ -11,6 +11,7 @@ mod pathfinding;
 mod prepare;
 mod state;
 mod walkability;
+mod wasm;
 mod within;
 
 use crate::state::{PathfinderState, read_state, read_state_with_topology, write_state};
@@ -237,8 +238,21 @@ pub fn prepare_map(g: &GData, map_name: &str) -> Option<()> {
 
 #[wasm_bindgen(js_name = prepareMap, skip_typescript)]
 pub fn prepare_map_wasm(g_js: JsValue, map_name: &str) -> Result<bool, JsValue> {
-    let g: GData = from_value(g_js).map_err(JsValue::from)?;
-    let was_loaded = write_state().prepare_map(&g, map_name).is_some();
+    let Some(inputs) = crate::wasm::extract_single_map(&g_js, map_name)? else {
+        let mut state = write_state();
+        if state.map_indices.contains_key(map_name) {
+            state.remove_map(map_name);
+        }
+        return Ok(false);
+    };
+    let was_loaded = write_state()
+        .prepare_single_map(
+            map_name,
+            &inputs.map,
+            &inputs.geometry,
+            inputs.transporter_places.as_ref(),
+        )
+        .is_some();
     Ok(was_loaded)
 }
 
