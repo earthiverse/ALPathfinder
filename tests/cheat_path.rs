@@ -1,45 +1,51 @@
+use alpathfinder::Pathfinder;
 use alpathfinder::g::{GData, GGeometry, GMap};
-use alpathfinder::{
-    add_cheat_path, can_walk_path, clear, get_path_nodes, is_walkable, prepare_map,
-};
 
 #[test]
 fn test_add_cheat_path() {
     // 1. Without cheat path
-    clear();
     let mut g = GData::default();
-    let mut map_data = GMap::default();
-    map_data.spawns = vec![[0.0, 0.0]].into_boxed_slice();
+    let map_data = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g.maps.insert("main".to_string(), map_data);
 
-    let mut geom_data = GGeometry::default();
     // Wall at x = 50, from y = -100 to 100
-    geom_data.x_lines = Some(vec![[50, -100, 100]]);
+    let geom_data = GGeometry {
+        x_lines: Some(vec![[50, -100, 100]]),
+        ..Default::default()
+    };
     g.geometry.insert("main".to_string(), geom_data);
 
-    prepare_map(&g, &"main".to_string());
-    assert!(!can_walk_path("main", 0, 0, 100, 0));
-    assert!(!is_walkable("main", 50.0, 0.0));
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "main").expect("prepare main");
+    assert!(!pf.can_walk_path("main", 0, 0, 100, 0));
+    assert!(!pf.is_walkable("main", 50.0, 0.0));
 
     // 2. With cheat path
-    clear();
     let mut g = GData::default();
-    let mut map_data = GMap::default();
-    map_data.spawns = vec![[0.0, 0.0], [100.0, 0.0]].into_boxed_slice();
+    let map_data = GMap {
+        spawns: vec![[0.0, 0.0], [100.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g.maps.insert("main".to_string(), map_data);
 
-    let mut geom_data = GGeometry::default();
-    geom_data.x_lines = Some(vec![[50, -100, 100]]);
+    let geom_data = GGeometry {
+        x_lines: Some(vec![[50, -100, 100]]),
+        ..Default::default()
+    };
     g.geometry.insert("main".to_string(), geom_data);
 
-    add_cheat_path("main", 0.0, 0.0, 100.0, 0.0);
-    prepare_map(&g, &"main".to_string());
+    let mut pf = Pathfinder::new();
+    pf.add_cheat_path("main", 0.0, 0.0, 100.0, 0.0);
+    pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert!(can_walk_path("main", 0, 0, 100, 0));
+    assert!(pf.can_walk_path("main", 0, 0, 100, 0));
     // Off by 1 pixel is NOT walkable
-    assert!(!can_walk_path("main", 0, 1, 100, 1));
+    assert!(!pf.can_walk_path("main", 0, 1, 100, 1));
 
-    let path = get_path_nodes("main", 0.0, 0.0, "main", 100.0, 0.0, None);
+    let path = pf.get_path_nodes("main", 0.0, 0.0, "main", 100.0, 0.0, None);
     assert!(path.is_some());
     let nodes = path.unwrap();
     assert!(!nodes.is_empty());
@@ -47,21 +53,23 @@ fn test_add_cheat_path() {
     assert_eq!(nodes.last().unwrap().y, 0.0);
 
     // 3. Cheat path to an unwalkable point inside a wall is rejected
-    clear();
     let mut g = GData::default();
-    let mut map_data = GMap::default();
-    map_data.spawns = vec![[0.0, 0.0]].into_boxed_slice();
+    let map_data = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g.maps.insert("main".to_string(), map_data);
 
-    let mut geom_data = GGeometry::default();
-    geom_data.x_lines = Some(vec![[50, -100, 100]]);
+    let geom_data = GGeometry {
+        x_lines: Some(vec![[50, -100, 100]]),
+        ..Default::default()
+    };
     g.geometry.insert("main".to_string(), geom_data);
 
+    let mut pf = Pathfinder::new();
     // (50, 0) is inside the wall (unwalkable)
-    add_cheat_path("main", 0.0, 0.0, 50.0, 0.0);
-    prepare_map(&g, &"main".to_string());
+    pf.add_cheat_path("main", 0.0, 0.0, 50.0, 0.0);
+    pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert!(!can_walk_path("main", 0, 0, 50, 0));
-
-    clear();
+    assert!(!pf.can_walk_path("main", 0, 0, 50, 0));
 }

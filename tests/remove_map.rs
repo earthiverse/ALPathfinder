@@ -1,38 +1,44 @@
 use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
 use alpathfinder::{
-    Pathfinder, add_cheat_path, clear, get_path_nodes, is_walkable, prepare_map, remove_map,
+    Pathfinder, add_cheat_path, can_walk_path, clear, get_closest_node, get_path_nodes,
+    get_safe_walk_node, is_walkable, prepare_map, remove_map,
 };
-use std::sync::Mutex;
-
-static TEST_MUTEX: Mutex<()> = Mutex::new(());
 
 #[test]
 fn test_zone_map_leave_transition() {
-    let _lock = TEST_MUTEX.lock().unwrap();
-    clear();
-
     let mut g = GData::default();
 
-    let mut main_map = GMap::default();
-    main_map.spawns = vec![[10.0, 20.0]].into_boxed_slice();
+    let main_map = GMap {
+        spawns: vec![[10.0, 20.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g.maps.insert("main".to_string(), main_map);
-    let mut main_geom = GGeometry::default();
-    main_geom.x_lines = Some(vec![[100, -100, 100]]);
+    let main_geom = GGeometry {
+        x_lines: Some(vec![[100, -100, 100]]),
+        ..Default::default()
+    };
     g.geometry.insert("main".to_string(), main_geom);
 
-    let mut cave_map = GMap::default();
-    cave_map.spawns = vec![[0.0, 0.0]].into_boxed_slice();
+    let cave_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g.maps.insert("zone_cave_1".to_string(), cave_map);
-    let mut cave_geom = GGeometry::default();
-    cave_geom.x_lines = Some(vec![[100, -100, 100]]);
+    let cave_geom = GGeometry {
+        x_lines: Some(vec![[100, -100, 100]]),
+        ..Default::default()
+    };
     g.geometry.insert("zone_cave_1".to_string(), cave_geom);
 
-    prepare_map(&g, &"main".to_string()).expect("prepare main");
-    prepare_map(&g, &"zone_cave_1".to_string()).expect("prepare zone_cave_1");
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "main").expect("prepare main");
+    pf.prepare_map(&g, "zone_cave_1")
+        .expect("prepare zone_cave_1");
 
-    assert!(is_walkable("zone_cave_1", 0.0, 0.0));
+    assert!(pf.is_walkable("zone_cave_1", 0.0, 0.0));
 
-    let path = get_path_nodes("zone_cave_1", 0.0, 0.0, "main", 10.0, 20.0, None)
+    let path = pf
+        .get_path_nodes("zone_cave_1", 0.0, 0.0, "main", 10.0, 20.0, None)
         .expect("Should find path out of zone_cave_1");
 
     assert!(
@@ -42,147 +48,191 @@ fn test_zone_map_leave_transition() {
     );
     let last = path.last().unwrap();
     assert_eq!((last.map.as_str(), last.x, last.y), ("main", 10.0, 20.0));
-
-    clear();
 }
 
 #[test]
 fn test_remove_map_cleans_up_reloads_and_out_of_order_loads() {
-    let _lock = TEST_MUTEX.lock().unwrap();
-    clear();
-
     let mut g = GData::default();
 
-    let mut map_a = GMap::default();
-    map_a.spawns = vec![[0.0, 0.0]].into_boxed_slice();
-    map_a.doors = vec![GDoor {
-        x: 0.0,
-        y: 0.0,
-        width: 10.0,
-        height: 10.0,
-        map_to: "map_b".to_string(),
-        spawn_to: 0,
-        spawn_from: 0,
-        requires_key: false,
-        key: None,
-    }];
+    let map_a = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "map_b".to_string(),
+            spawn_to: 0,
+            spawn_from: 0,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
     g.maps.insert("map_a".to_string(), map_a);
-    let mut geom_a = GGeometry::default();
-    geom_a.x_lines = Some(vec![[100, -100, 100]]);
+    let geom_a = GGeometry {
+        x_lines: Some(vec![[100, -100, 100]]),
+        ..Default::default()
+    };
     g.geometry.insert("map_a".to_string(), geom_a);
 
-    let mut map_b = GMap::default();
-    map_b.spawns = vec![[0.0, 0.0]].into_boxed_slice();
+    let map_b = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g.maps.insert("map_b".to_string(), map_b);
-    let mut geom_b = GGeometry::default();
-    geom_b.x_lines = Some(vec![[100, -100, 100]]);
+    let geom_b = GGeometry {
+        x_lines: Some(vec![[100, -100, 100]]),
+        ..Default::default()
+    };
     g.geometry.insert("map_b".to_string(), geom_b);
 
-    prepare_map(&g, "map_a").expect("prepare map_a");
-    prepare_map(&g, "map_b").expect("prepare map_b");
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "map_a").expect("prepare map_a");
+    pf.prepare_map(&g, "map_b").expect("prepare map_b");
 
-    assert!(is_walkable("map_b", 0.0, 0.0));
-    assert!(get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None).is_some());
+    assert!(pf.is_walkable("map_b", 0.0, 0.0));
+    assert!(
+        pf.get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None)
+            .is_some()
+    );
 
-    remove_map("nonexistent");
-    remove_map("map_b");
+    pf.remove_map("nonexistent");
+    pf.remove_map("map_b");
 
-    assert!(!is_walkable("map_b", 0.0, 0.0));
-    assert!(get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None).is_none());
-    assert!(get_path_nodes("map_b", 0.0, 0.0, "map_a", 0.0, 0.0, None).is_none());
+    assert!(!pf.is_walkable("map_b", 0.0, 0.0));
+    assert!(
+        pf.get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None)
+            .is_none()
+    );
+    assert!(
+        pf.get_path_nodes("map_b", 0.0, 0.0, "map_a", 0.0, 0.0, None)
+            .is_none()
+    );
 
     // Re-preparing map_b restores incoming doors from already-loaded map_a
-    prepare_map(&g, "map_b").expect("re-prepare map_b");
-    assert!(is_walkable("map_b", 0.0, 0.0));
+    pf.prepare_map(&g, "map_b").expect("re-prepare map_b");
+    assert!(pf.is_walkable("map_b", 0.0, 0.0));
     assert!(
-        get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None).is_some(),
+        pf.get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None)
+            .is_some(),
         "Re-preparing map_b should restore incoming doors from map_a"
     );
 
     // Out-of-order loading: load map_a alone first, then map_b later
-    clear();
-    prepare_map(&g, "map_a").expect("prepare map_a alone");
-    assert!(get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None).is_none());
-    prepare_map(&g, "map_b").expect("prepare map_b afterwards");
+    pf.clear();
+    pf.prepare_map(&g, "map_a").expect("prepare map_a alone");
     assert!(
-        get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None).is_some(),
+        pf.get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None)
+            .is_none()
+    );
+    pf.prepare_map(&g, "map_b")
+        .expect("prepare map_b afterwards");
+    assert!(
+        pf.get_path_nodes("map_a", 0.0, 0.0, "map_b", 0.0, 0.0, None)
+            .is_some(),
         "Preparing map_b after map_a should wire map_a's pending door into map_b"
     );
-
-    clear();
 }
 
 #[test]
 fn test_dynamic_cheat_path_reload_and_zone_churn() {
-    let _lock = TEST_MUTEX.lock().unwrap();
-    clear();
-
     let mut g = GData::default();
 
-    let mut main_map = GMap::default();
-    main_map.spawns = vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice();
+    let main_map = GMap {
+        spawns: vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g.maps.insert("main".to_string(), main_map);
-    let mut main_geom = GGeometry::default();
-    main_geom.x_lines = Some(vec![[50, -100, 100]]);
+    let main_geom = GGeometry {
+        x_lines: Some(vec![[50, -100, 100]]),
+        ..Default::default()
+    };
     g.geometry.insert("main".to_string(), main_geom);
 
-    prepare_map(&g, "main").expect("prepare main");
-    assert!(get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None).is_none());
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "main").expect("prepare main");
+    assert!(
+        pf.get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None)
+            .is_none()
+    );
 
     // Add cheat path AFTER prepare_map using non-spawn coordinates
-    add_cheat_path("main", 40.0, 0.0, 60.0, 0.0);
-    let dynamic_route = get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None)
+    pf.add_cheat_path("main", 40.0, 0.0, 60.0, 0.0);
+    let dynamic_route = pf
+        .get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None)
         .expect("Should route across wall via dynamically wired cheat path");
     assert_eq!(dynamic_route.last().unwrap().x, 195.0);
 
     // Reloading main via prepare_map must preserve and re-wire the cheat path
-    prepare_map(&g, "main").expect("reload main");
-    let reloaded_route = get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None)
+    pf.prepare_map(&g, "main").expect("reload main");
+    let reloaded_route = pf
+        .get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None)
         .expect("Should route across wall via cheat path preserved across reload");
     assert_eq!(reloaded_route.last().unwrap().x, 195.0);
 
     // Churn 30 temporary zone maps to verify slot reuse and clean removal
     for i in 0..30 {
         let zone_name = format!("zone_temp_{i}");
-        let mut zmap = GMap::default();
-        zmap.spawns = vec![[0.0, 0.0]].into_boxed_slice();
-        let mut zgeom = GGeometry::default();
-        zgeom.x_lines = Some(vec![[100, -100, 100]]);
+        let zmap = GMap {
+            spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+            ..Default::default()
+        };
+        let zgeom = GGeometry {
+            x_lines: Some(vec![[100, -100, 100]]),
+            ..Default::default()
+        };
         g.maps.insert(zone_name.clone(), zmap);
         g.geometry.insert(zone_name.clone(), zgeom);
 
-        prepare_map(&g, &zone_name).expect("prepare zone");
-        assert!(get_path_nodes(&zone_name, 0.0, 0.0, "main", 0.0, 0.0, None).is_some());
-        remove_map(&zone_name);
-        assert!(get_path_nodes(&zone_name, 0.0, 0.0, "main", 0.0, 0.0, None).is_none());
+        pf.prepare_map(&g, &zone_name).expect("prepare zone");
+        assert!(
+            pf.get_path_nodes(&zone_name, 0.0, 0.0, "main", 0.0, 0.0, None)
+                .is_some()
+        );
+        pf.remove_map(&zone_name);
+        assert!(
+            pf.get_path_nodes(&zone_name, 0.0, 0.0, "main", 0.0, 0.0, None)
+                .is_none()
+        );
     }
-
-    clear();
 }
 
 #[test]
 fn test_isolated_pathfinder_instances() {
     let mut g_a = GData::default();
-    let mut main_a = GMap::default();
-    main_a.spawns = vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice();
+    let main_a = GMap {
+        spawns: vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g_a.maps.insert("main".to_string(), main_a);
-    let mut main_geom_a = GGeometry::default();
-    main_geom_a.x_lines = Some(vec![[50, -100, 100]]);
+    let main_geom_a = GGeometry {
+        x_lines: Some(vec![[50, -100, 100]]),
+        ..Default::default()
+    };
     g_a.geometry.insert("main".to_string(), main_geom_a);
 
-    let mut zone_a = GMap::default();
-    zone_a.spawns = vec![[0.0, 0.0]].into_boxed_slice();
+    let zone_a = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g_a.maps.insert("zone_a".to_string(), zone_a);
-    let mut zone_geom_a = GGeometry::default();
-    zone_geom_a.x_lines = Some(vec![[100, -100, 100]]);
+    let zone_geom_a = GGeometry {
+        x_lines: Some(vec![[100, -100, 100]]),
+        ..Default::default()
+    };
     g_a.geometry.insert("zone_a".to_string(), zone_geom_a);
 
     let mut g_b = GData::default();
-    let mut main_b = GMap::default();
-    main_b.spawns = vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice();
+    let main_b = GMap {
+        spawns: vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
     g_b.maps.insert("main".to_string(), main_b);
-    let mut main_geom_b = GGeometry::default();
-    main_geom_b.x_lines = Some(vec![[50, -100, 100]]);
+    let main_geom_b = GGeometry {
+        x_lines: Some(vec![[50, -100, 100]]),
+        ..Default::default()
+    };
     g_b.geometry.insert("main".to_string(), main_geom_b);
 
     let mut pf_a = Pathfinder::new();
@@ -219,4 +269,39 @@ fn test_isolated_pathfinder_instances() {
     pf_a.clear();
     assert!(!pf_a.is_walkable("main", 0.0, 0.0));
     assert!(pf_b.is_walkable("main", 0.0, 0.0));
+}
+
+#[test]
+fn test_global_wrappers_lifecycle() {
+    clear();
+
+    let mut g = GData::default();
+    let main_map = GMap {
+        spawns: vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+    let main_geom = GGeometry {
+        x_lines: Some(vec![[50, -100, 100]]),
+        ..Default::default()
+    };
+    g.geometry.insert("main".to_string(), main_geom);
+
+    assert_eq!(prepare_map(&g, "main"), Some(()));
+    assert!(is_walkable("main", 0.0, 0.0));
+    assert!(can_walk_path("main", 0, 0, 20, 0));
+    assert!(get_closest_node("main", 5.0, 0.0).is_some());
+    assert!(get_safe_walk_node("main", 0.0, 0.0, 20.0, 0.0).is_some());
+    assert_eq!(
+        get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None),
+        None
+    );
+
+    add_cheat_path("main", 40.0, 0.0, 60.0, 0.0);
+    assert!(get_path_nodes("main", 5.0, 0.0, "main", 195.0, 0.0, None).is_some());
+
+    remove_map("main");
+    assert!(!is_walkable("main", 0.0, 0.0));
+
+    clear();
 }
