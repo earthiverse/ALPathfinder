@@ -2,7 +2,7 @@ use petgraph::stable_graph::{NodeIndex, StableGraph};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use spade::{ConstrainedDelaunayTriangulation, HasPosition, HierarchyHintGenerator, Point2};
 use std::collections::HashMap;
-use std::sync::{LazyLock, RwLock, RwLockReadGuard};
+use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 pub(crate) const BANK_PENALTY: f32 = 120.0; // Deincentivize moving through bank
 
@@ -253,12 +253,20 @@ impl PathfinderState {
 pub(crate) static STATE: LazyLock<RwLock<PathfinderState>> =
     LazyLock::new(|| RwLock::new(PathfinderState::new()));
 
+pub(crate) fn read_state() -> RwLockReadGuard<'static, PathfinderState> {
+    STATE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn write_state() -> RwLockWriteGuard<'static, PathfinderState> {
+    STATE.write().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(crate) fn read_state_with_topology() -> RwLockReadGuard<'static, PathfinderState> {
-    let read = STATE.read().unwrap();
+    let read = read_state();
     if read.topology_dirty {
         drop(read);
-        STATE.write().unwrap().ensure_map_topology();
-        STATE.read().unwrap()
+        write_state().ensure_map_topology();
+        read_state()
     } else {
         read
     }

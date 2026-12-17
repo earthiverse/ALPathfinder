@@ -37,9 +37,11 @@ ALPathfinder.prepare(parent.G, ignoreMaps);
 You can also add, reload, or remove individual maps dynamically (such as temporary `zone_*` maps):
 
 ```js
-ALPathfinder.prepareMap(parent.G, "zone_cave_1");
+const wasLoaded = ALPathfinder.prepareMap(parent.G, "zone_cave_1");
 ALPathfinder.removeMap("zone_cave_1");
 ```
+
+`prepareMap(g, map)` returns `true` when the map is loaded and `false` when it is missing from `G` or has invalid geometry or spawns.
 
 4. Use the pathfinder
 
