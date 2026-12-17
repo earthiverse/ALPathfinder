@@ -237,7 +237,18 @@ impl PathfinderState {
         y_to: f32,
         options: Option<&PathOptions>,
     ) -> Option<Vec<PathNode>> {
-        let base_speed = options.and_then(|o| o.speed).unwrap_or(50.0);
+        if !x_from.is_finite()
+            || !y_from.is_finite()
+            || !x_to.is_finite()
+            || !y_to.is_finite()
+        {
+            return None;
+        }
+
+        let base_speed = options
+            .and_then(|o| o.speed)
+            .filter(|&s| s.is_finite() && s > 0.0)
+            .unwrap_or(50.0);
         let avoid_maps: &[String] = options
             .and_then(|o| o.avoid_maps.as_deref())
             .unwrap_or(&[]);

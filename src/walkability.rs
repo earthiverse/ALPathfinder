@@ -32,6 +32,9 @@ pub(crate) fn is_walkable_vertex_handle(grid: &CDT, vertex: FixedVertexHandle) -
 
 #[inline]
 pub(crate) fn is_walkable_grid(grid: &CDT, x: f32, y: f32) -> bool {
+    if !x.is_finite() || !y.is_finite() {
+        return false;
+    }
     let point = Point2::new(x, y);
 
     match grid.locate(point) {
@@ -586,6 +589,9 @@ fn find_closest_walkable_on_grid(
 
 impl PathfinderState {
     pub(crate) fn is_walkable(&self, map_name: &str, x: f32, y: f32) -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
         let Some(grid) = self.grid_by_name(map_name) else {
             return false;
         };

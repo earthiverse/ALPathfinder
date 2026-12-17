@@ -115,6 +115,14 @@ impl PathfinderState {
         Some(())
     }
 
+    fn rollback_partial_map(&mut self, map_name: &str, map_id: usize, map_nodes: Vec<NodeIndex>) {
+        for idx in map_nodes {
+            self.graph.remove_node(idx);
+        }
+        self.map_indices.remove(map_name);
+        self.free_map_ids.push(map_id);
+    }
+
     fn build_single_map(&mut self, g: &GData, map_name: &str) -> Option<usize> {
         let map = g.maps.get(map_name)?;
         let geometry = g.geometry.get(map_name)?;
@@ -122,6 +130,13 @@ impl PathfinderState {
         // Validate spawn preconditions before allocating a map slot or graph nodes
         let is_zone = map_name.starts_with("zone_");
         if !is_zone && map.spawns.is_empty() {
+            return None;
+        }
+        if map
+            .spawns
+            .iter()
+            .any(|&[x, y]| !x.is_finite() || !y.is_finite())
+        {
             return None;
         }
         if map
@@ -184,7 +199,7 @@ impl PathfinderState {
         let mut map_nodes: Vec<NodeIndex> = Vec::new();
 
         for path in sol.into_iter() {
-            let _ = triangulation.add_constraint_edges(
+            let add_result = triangulation.add_constraint_edges(
                 path.into_iter().map(|point| {
                     let point = Point2::new(point.x as f32, point.y as f32);
                     let node_index = get_or_add_local_node(
@@ -198,34 +213,57 @@ impl PathfinderState {
                 }),
                 true,
             );
+            if add_result.is_err() {
+                self.rollback_partial_map(map_name, map_id, map_nodes);
+                return None;
+            }
         }
 
         // Add nodes at spawn points
-        let spawns: Vec<FixedVertexHandle> = map
-            .spawns
-            .iter()
-            .map(|&[x, y]| {
-                let point = Point2 { x, y };
-                let node_index = get_or_add_local_node(
-                    &mut self.graph,
-                    &mut local_nodes,
-                    &mut map_nodes,
-                    map_id,
-                    point,
-                );
-                triangulation
-                    .insert(CdtVertex { point, node_index })
-                    .ok()
-                    .unwrap()
-            })
-            .collect();
+        let mut spawns: Vec<FixedVertexHandle> = Vec::with_capacity(map.spawns.len());
+        for &[x, y] in &map.spawns {
+            let point = Point2 { x, y };
+            let node_index = get_or_add_local_node(
+                &mut self.graph,
+                &mut local_nodes,
+                &mut map_nodes,
+                map_id,
+                point,
+            );
+            let Ok(handle) = triangulation.insert(CdtVertex { point, node_index }) else {
+                self.rollback_partial_map(map_name, map_id, map_nodes);
+                return None;
+            };
+            spawns.push(handle);
+        }
 
         let mut outgoing_links: Vec<OutgoingLink> = Vec::new();
 
         for door in map.doors.iter() {
-            let &[spawn_x, spawn_y] = map.spawns.get(door.spawn_from as usize)?;
+            if !door.x.is_finite()
+                || !door.y.is_finite()
+                || !door.width.is_finite()
+                || !door.height.is_finite()
+            {
+                continue;
+            }
+            let Some(&[spawn_x, spawn_y]) = map.spawns.get(door.spawn_from as usize) else {
+                continue;
+            };
             let half_w = door.width * 0.5;
             let half_h = door.height * 0.5;
+
+            let rect_min_x = spawn_x - half_w - DOOR_RADIUS;
+            let rect_min_y = door.y - door.height - DOOR_RADIUS;
+            let rect_max_x = spawn_x + half_w + DOOR_RADIUS;
+            let rect_max_y = door.y + DOOR_RADIUS;
+            if !rect_min_x.is_finite()
+                || !rect_min_y.is_finite()
+                || !rect_max_x.is_finite()
+                || !rect_max_y.is_finite()
+            {
+                continue;
+            }
 
             let points = [
                 // Bottom middle
@@ -254,16 +292,16 @@ impl PathfinderState {
 
             let mut source_nodes: Vec<NodeIndex> = triangulation
                 .get_vertices_in_rectangle(
-                    Point2::new(
-                        spawn_x - half_w - DOOR_RADIUS,
-                        door.y - door.height - DOOR_RADIUS,
-                    ),
-                    Point2::new(spawn_x + half_w + DOOR_RADIUS, door.y + DOOR_RADIUS),
+                    Point2::new(rect_min_x, rect_min_y),
+                    Point2::new(rect_max_x, rect_max_y),
                 )
                 .map(|n| n.data().node_index)
                 .collect();
 
             for point in points {
+                if !point.x.is_finite() || !point.y.is_finite() {
+                    continue;
+                }
                 let node_index = get_or_add_local_node(
                     &mut self.graph,
                     &mut local_nodes,
@@ -300,6 +338,9 @@ impl PathfinderState {
                     .iter()
                     .chain(npc.positions.iter().flat_map(|ps| ps.iter()))
                 {
+                    if !x.is_finite() || !y.is_finite() {
+                        continue;
+                    }
                     let point = Point2 { x, y };
                     let node_index = get_or_add_local_node(
                         &mut self.graph,
@@ -308,7 +349,9 @@ impl PathfinderState {
                         map_id,
                         point,
                     );
-                    let _ = triangulation.insert(CdtVertex { point, node_index });
+                    if triangulation.insert(CdtVertex { point, node_index }).is_err() {
+                        continue;
+                    }
 
                     let source_nodes: Vec<NodeIndex> = triangulation
                         .get_vertices_in_circle(point, TRANSPORT_RADIUS_SQUARED)

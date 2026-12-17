@@ -1,5 +1,5 @@
 use alpathfinder::g::{GData, GGeometry, GMap};
-use alpathfinder::{clear, get_path_nodes, prepare_map, PathOptions};
+use alpathfinder::{PathOptions, Pathfinder, clear, get_path_nodes, prepare_map};
 use std::sync::Mutex;
 
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
@@ -67,4 +67,66 @@ fn test_town_warp_vs_walking() {
         short_path.iter().all(|node| node.method == "move"),
         "Short walk should not use town warp"
     );
+}
+
+#[test]
+fn test_invalid_speed_falls_back_to_default() {
+    let mut g = GData::default();
+    let map = GMap {
+        spawns: vec![[0.0, 0.0], [1000.0, 1000.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("town_map".to_string(), map);
+
+    let geom = GGeometry {
+        x_lines: Some(vec![[2000, -2000, 2000]]),
+        ..Default::default()
+    };
+    g.geometry.insert("town_map".to_string(), geom);
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "town_map").expect("prepare town_map");
+
+    let expected = pf
+        .get_path_nodes("town_map", 1000.0, 1000.0, "town_map", 5.0, 0.0, None)
+        .expect("default speed path");
+
+    for bad_speed in [0.0, -25.0, f32::NAN, f32::INFINITY] {
+        let opts = PathOptions {
+            speed: Some(bad_speed),
+            ..Default::default()
+        };
+        let path = pf.get_path_nodes(
+            "town_map",
+            1000.0,
+            1000.0,
+            "town_map",
+            5.0,
+            0.0,
+            Some(&opts),
+        );
+        assert_eq!(path.as_ref(), Some(&expected));
+
+        let within_opts = PathOptions {
+            speed: Some(bad_speed),
+            get_within: Some(20.0),
+            ..Default::default()
+        };
+        let within_path = pf
+            .get_path_nodes(
+                "town_map",
+                1000.0,
+                1000.0,
+                "town_map",
+                5.0,
+                0.0,
+                Some(&within_opts),
+            )
+            .expect("get_within path with invalid speed fallback");
+        assert!(
+            within_path
+                .iter()
+                .all(|node| node.x.is_finite() && node.y.is_finite())
+        );
+    }
 }

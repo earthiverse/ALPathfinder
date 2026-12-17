@@ -1,7 +1,7 @@
 use alpathfinder::g::{GData, GGeometry, GMap};
 use alpathfinder::{
-    can_walk_path, clear, get_closest_node, get_path_nodes, get_safe_walk_node, is_walkable,
-    prepare_map,
+    PathOptions, Pathfinder, can_walk_path, clear, get_closest_node, get_path_nodes,
+    get_safe_walk_node, is_walkable, prepare_map,
 };
 use std::sync::Mutex;
 
@@ -262,4 +262,78 @@ fn test_single_spawn_vertex_remains_walkable() {
     assert!(is_walkable("main", 10.0, 20.0));
 
     clear();
+}
+
+#[test]
+fn test_non_finite_coordinates_are_rejected() {
+    let mut g = GData::default();
+    let map_data = GMap {
+        spawns: vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), map_data);
+    g.geometry.insert("main".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "main").expect("prepare main");
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(!pf.is_walkable("main", bad, 0.0));
+        assert!(!pf.is_walkable("main", 0.0, bad));
+
+        let avoid_town_opts = PathOptions {
+            avoid_town: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            pf.get_path_nodes("main", bad, 0.0, "main", 10.0, 0.0, Some(&avoid_town_opts)),
+            None
+        );
+        assert_eq!(
+            pf.get_path_nodes("main", 0.0, bad, "main", 10.0, 0.0, Some(&avoid_town_opts)),
+            None
+        );
+        assert_eq!(
+            pf.get_path_nodes("main", 0.0, 0.0, "main", bad, 0.0, Some(&avoid_town_opts)),
+            None
+        );
+        assert_eq!(
+            pf.get_path_nodes("main", 0.0, 0.0, "main", 10.0, bad, Some(&avoid_town_opts)),
+            None
+        );
+    }
+}
+
+#[test]
+fn test_invalid_spawn_coordinates_skip_map() {
+    let mut pf = Pathfinder::new();
+
+    for (name, bad_spawn) in [
+        ("bad_nan", [f32::NAN, 0.0]),
+        ("bad_inf", [f32::INFINITY, 0.0]),
+        ("bad_subnormal", [f32::from_bits(1), 0.0]),
+    ] {
+        let mut g = GData::default();
+        let bad_map = GMap {
+            spawns: vec![[0.0, 0.0], bad_spawn].into_boxed_slice(),
+            ..Default::default()
+        };
+        g.maps.insert(name.to_string(), bad_map);
+        g.geometry.insert(name.to_string(), GGeometry::default());
+
+        assert_eq!(pf.prepare_map(&g, name), None);
+        assert!(!pf.is_walkable(name, 0.0, 0.0));
+    }
+
+    // Preparing a valid map after a failed map still succeeds cleanly.
+    let mut valid_g = GData::default();
+    let valid_map = GMap {
+        spawns: vec![[0.0, 0.0], [50.0, 0.0], [0.0, 50.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    valid_g.maps.insert("main".to_string(), valid_map);
+    valid_g.geometry.insert("main".to_string(), GGeometry::default());
+
+    assert_eq!(pf.prepare_map(&valid_g, "main"), Some(()));
+    assert!(pf.is_walkable("main", 10.0, 10.0));
 }
