@@ -34,25 +34,31 @@ const ignoreMaps = [
 ALPathfinder.prepare(parent.G, ignoreMaps);
 ```
 
-You can also add, reload, or remove individual maps dynamically (such as temporary `zone_*` maps):
+You can also add, reload, or remove individual maps dynamically (such as temporary `zone_*` maps), add walk shortcuts across blocked geometry, or clear all pathfinder state:
 
 ```js
 const wasLoaded = ALPathfinder.prepareMap(parent.G, "zone_cave_1");
 ALPathfinder.removeMap("zone_cave_1");
+ALPathfinder.addCheatPath("main", 0, 0, 100, 0);
+ALPathfinder.clear();
 ```
 
-`prepareMap(g, map)` returns `true` when the map is loaded and `false` when it is missing from `G` or has invalid geometry or spawns.
+- `prepareMap(g, map)` returns `true` when the map is loaded and `false` when it is missing from `G` or has invalid geometry or spawns.
+- `addCheatPath(map, x_from, y_from, x_to, y_to)` adds a two-way walk shortcut between two points on `map` (can be called before or after `prepare` / `prepareMap`).
+- `clear()` removes all loaded maps and registered cheat paths.
 
 4. Use the pathfinder
 
 ```js
 ALPathfinder.canWalkPath(character.map, character.x, character.y, 123, 456)
 const path = ALPathfinder.getPath(character.map, character.x, character.y, "spookytown", 0, 0, { speed: character.speed });
-pathfinder.isWalkable("main", 200, 20)
+ALPathfinder.isWalkable("main", 200, 20)
 const closest = ALPathfinder.findClosestWalkable(character.map, character.x, character.y, 5);
+const safePoint = ALPathfinder.getSafeWalkTo(character.map, character.x, character.y, 200, 200);
 ```
 
-`findClosestWalkable(map, x, y, maxDistance?)` returns the nearest walkable `{ map, x, y }` point or `null`. Omit `maxDistance` to search without a distance cap.
+- `findClosestWalkable(map, x, y, maxDistance?)` returns the nearest walkable `{ map, x, y }` point or `null`. Omit `maxDistance` to search without a distance cap.
+- `getSafeWalkTo(map, x_from, y_from, x_to, y_to)` returns the farthest walkable `{ map, x, y }` point along the straight line from `(x_from, y_from)` toward `(x_to, y_to)`, or `null` if the starting point is not walkable or the map is not loaded.
 
 `getPath` accepts an optional `options` object with any of the following fields:
 
@@ -74,8 +80,7 @@ const path = ALPathfinder.getPath(character.map, character.x, character.y, "spoo
 
 ### Build
 
-1. Run `wasm-pack build` to build.
-2. Add `typed-adventureland` as a dependency
+1. Run `make build` (or run `wasm-pack build --target nodejs` and add `"typed-adventureland": ">=0.0.57"` under `peerDependencies` in `pkg/package.json`).
 
 ### Test
 

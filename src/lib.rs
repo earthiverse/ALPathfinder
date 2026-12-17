@@ -23,7 +23,7 @@ export interface PathNode {
   map: MapKey;
   x: number;
   y: number;
-  method: "move" | "town" | "door" | "transport" | "enter" | "leave" | "unknown";
+  method: "move" | "town" | "door" | "transport" | "enter" | "leave";
   spawn?: number;
   key?: ItemKey;
 }
@@ -49,6 +49,8 @@ export function canWalkPath(
   x_to: number,
   y_to: number,
 ): boolean;
+
+export function clear(): void;
 
 export function findClosestWalkable(
   map: MapKey,
