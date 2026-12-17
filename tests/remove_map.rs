@@ -1,8 +1,9 @@
-use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
+use alpathfinder::g::{GData, GDoor, GGeometry, GMap, GMapNpc, GNpc};
 use alpathfinder::{
     Pathfinder, add_cheat_path, can_walk_path, clear, get_closest_node, get_path_nodes,
     get_safe_walk_node, is_walkable, prepare_map, remove_map,
 };
+use std::collections::HashMap;
 
 #[test]
 fn test_zone_map_leave_transition() {
@@ -304,4 +305,106 @@ fn test_global_wrappers_lifecycle() {
     assert!(!is_walkable("main", 0.0, 0.0));
 
     clear();
+}
+
+fn build_main_with_transporter() -> GData {
+    let mut g = GData::default();
+
+    let main_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        npcs: Some(
+            vec![GMapNpc {
+                id: "transporter".to_string(),
+                position: Some([0.0, 0.0]),
+                positions: None,
+            }]
+            .into_boxed_slice(),
+        ),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[100, -100, 100]]),
+            ..Default::default()
+        },
+    );
+
+    g
+}
+
+fn build_transporter_world(include_places: bool) -> GData {
+    let mut g = build_main_with_transporter();
+
+    let winterland_map = GMap {
+        spawns: vec![[10.0, 20.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("winterland".to_string(), winterland_map);
+    g.geometry.insert(
+        "winterland".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[100, -100, 100]]),
+            ..Default::default()
+        },
+    );
+
+    if include_places {
+        let places = HashMap::from([("winterland".to_string(), 0), ("main".to_string(), 0)]);
+        g.npcs.insert(
+            "transporter".to_string(),
+            GNpc {
+                places: Some(places),
+            },
+        );
+    }
+
+    g
+}
+
+#[test]
+fn test_reload_keeps_cached_transporter_places() {
+    let world_g = build_transporter_world(true);
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&world_g, &[]);
+
+    let initial_path = pf
+        .get_path_nodes("main", 0.0, 0.0, "winterland", 10.0, 20.0, None)
+        .expect("Expected transporter route after prepare_data");
+    assert!(initial_path.iter().any(|node| node.method == "transport"));
+
+    // Reload main alone without NPC definitions to verify cached transporter destinations persist.
+    let main_only_g = build_main_with_transporter();
+
+    assert_eq!(pf.prepare_map(&main_only_g, "main"), Some(()));
+
+    let reloaded_path = pf
+        .get_path_nodes("main", 0.0, 0.0, "winterland", 10.0, 20.0, None)
+        .expect("Expected transporter route after reloading main without npcs");
+    assert!(reloaded_path.iter().any(|node| node.method == "transport"));
+    let last = reloaded_path.last().unwrap();
+    assert_eq!(
+        (last.map.as_str(), last.x, last.y),
+        ("winterland", 10.0, 20.0)
+    );
+}
+
+#[test]
+fn test_clear_resets_cached_transporter_places() {
+    let world_g = build_transporter_world(true);
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&world_g, &[]);
+    pf.clear();
+
+    let no_places_g = build_transporter_world(false);
+    assert_eq!(pf.prepare_map(&no_places_g, "main"), Some(()));
+    assert_eq!(pf.prepare_map(&no_places_g, "winterland"), Some(()));
+
+    assert_eq!(
+        pf.get_path_nodes("main", 0.0, 0.0, "winterland", 10.0, 20.0, None),
+        None
+    );
 }

@@ -9,7 +9,7 @@ use spade::{
 use std::collections::{HashMap, VecDeque};
 use std::mem;
 
-use crate::g::GData;
+use crate::g::{GData, GGeometry, GMap};
 use crate::state::{
     BANK_PENALTY, Cdt, CdtVertex, CheatPath, Edge, MapData, MapExit, Node, OutgoingLink,
     PathfinderState, point_key,
@@ -22,6 +22,12 @@ const BASE_VN: i32 = 2;
 
 const DOOR_RADIUS: f32 = 40.0;
 const TRANSPORT_RADIUS_SQUARED: f32 = 22500.0; // 150^2
+
+pub(crate) fn has_transporter_npc(map: &GMap) -> bool {
+    map.npcs
+        .as_ref()
+        .is_some_and(|npcs| npcs.iter().any(|npc| npc.id == "transporter"))
+}
 
 fn get_or_add_local_node(
     graph: &mut StableGraph<Node, Edge>,
@@ -84,14 +90,19 @@ impl PathfinderState {
     }
 
     pub(crate) fn prepare_data(&mut self, g: &GData, excluded_maps: &[String]) {
+        let transporter_places = g.npcs.get("transporter").and_then(|t| t.places.as_ref());
         self.reset_maps();
+        self.transporter_places = transporter_places.cloned();
         let excluded: FxHashSet<&str> = excluded_maps.iter().map(String::as_str).collect();
 
         for (map_name, map) in &g.maps {
             if map.ignore.is_some() || excluded.contains(map_name.as_str()) {
                 continue; // Skip ignored maps
             }
-            let _ = self.build_single_map(g, map_name);
+            let Some(geometry) = g.geometry.get(map_name) else {
+                continue;
+            };
+            let _ = self.build_single_map(map_name, map, geometry, transporter_places);
         }
 
         let loaded_ids: Vec<usize> = self.map_indices.values().copied().collect();
@@ -102,10 +113,37 @@ impl PathfinderState {
     }
 
     pub(crate) fn prepare_map(&mut self, g: &GData, map_name: &str) -> Option<()> {
+        let (Some(map), Some(geometry)) = (g.maps.get(map_name), g.geometry.get(map_name)) else {
+            if self.map_indices.contains_key(map_name) {
+                self.remove_map_internal(map_name, true);
+            }
+            return None;
+        };
+        let transporter_places = if has_transporter_npc(map) {
+            g.npcs.get("transporter").and_then(|t| t.places.as_ref())
+        } else {
+            None
+        };
+        self.prepare_single_map(map_name, map, geometry, transporter_places)
+    }
+
+    pub(crate) fn prepare_single_map(
+        &mut self,
+        map_name: &str,
+        map: &GMap,
+        geometry: &GGeometry,
+        transporter_places: Option<&HashMap<String, u8>>,
+    ) -> Option<()> {
         if self.map_indices.contains_key(map_name) {
             self.remove_map_internal(map_name, false);
         }
-        let Some(map_id) = self.build_single_map(g, map_name) else {
+        if self.transporter_places.is_none()
+            && let Some(places) = transporter_places
+        {
+            self.transporter_places = Some(places.clone());
+        }
+        let Some(map_id) = self.build_single_map(map_name, map, geometry, transporter_places)
+        else {
             self.ensure_map_topology();
             return None;
         };
@@ -123,10 +161,13 @@ impl PathfinderState {
         self.free_map_ids.push(map_id);
     }
 
-    fn build_single_map(&mut self, g: &GData, map_name: &str) -> Option<usize> {
-        let map = g.maps.get(map_name)?;
-        let geometry = g.geometry.get(map_name)?;
-
+    pub(crate) fn build_single_map(
+        &mut self,
+        map_name: &str,
+        map: &GMap,
+        geometry: &GGeometry,
+        transporter_places: Option<&HashMap<String, u8>>,
+    ) -> Option<usize> {
         // Validate spawn preconditions before allocating a map slot or graph nodes
         let is_zone = map_name.starts_with("zone_");
         if !is_zone && map.spawns.is_empty() {
@@ -329,7 +370,7 @@ impl PathfinderState {
                 if npc.id != "transporter" {
                     continue;
                 }
-                let Some(places) = g.npcs.get("transporter").and_then(|t| t.places.as_ref()) else {
+                let Some(places) = transporter_places.or(self.transporter_places.as_ref()) else {
                     continue;
                 };
 

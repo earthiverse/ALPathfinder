@@ -105,6 +105,7 @@ pub(crate) struct PathfinderState {
     pub(crate) map_distances: Vec<f32>,
     pub(crate) topology_dirty: bool,
     pub(crate) cheat_paths: Vec<CheatPath>,
+    pub(crate) transporter_places: Option<HashMap<String, u8>>,
 }
 
 impl PathfinderState {
@@ -117,6 +118,7 @@ impl PathfinderState {
             map_distances: Vec::new(),
             topology_dirty: true,
             cheat_paths: Vec::new(),
+            transporter_places: None,
         }
     }
 
@@ -132,6 +134,7 @@ impl PathfinderState {
         self.free_map_ids.clear();
         self.map_distances.clear();
         self.topology_dirty = true;
+        self.transporter_places = None;
     }
 
     pub(crate) fn map_by_id(&self, map_id: usize) -> Option<&MapData> {
