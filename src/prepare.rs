@@ -89,20 +89,18 @@ impl PathfinderState {
         }
     }
 
-    pub(crate) fn prepare_data(&mut self, g: &GData, excluded_maps: &[String]) {
-        let transporter_places = g.npcs.get("transporter").and_then(|t| t.places.as_ref());
+    pub(crate) fn prepare_selected_maps<'a, I>(
+        &mut self,
+        maps: I,
+        transporter_places: Option<HashMap<String, u8>>,
+    ) where
+        I: IntoIterator<Item = (&'a str, &'a GMap, &'a GGeometry)>,
+    {
         self.reset_maps();
-        self.transporter_places = transporter_places.cloned();
-        let excluded: FxHashSet<&str> = excluded_maps.iter().map(String::as_str).collect();
+        self.transporter_places = transporter_places;
 
-        for (map_name, map) in &g.maps {
-            if map.ignore.is_some() || excluded.contains(map_name.as_str()) {
-                continue; // Skip ignored maps
-            }
-            let Some(geometry) = g.geometry.get(map_name) else {
-                continue;
-            };
-            let _ = self.build_single_map(map_name, map, geometry, transporter_places);
+        for (map_name, map, geometry) in maps {
+            let _ = self.build_single_map(map_name, map, geometry, None);
         }
 
         let loaded_ids: Vec<usize> = self.map_indices.values().copied().collect();
@@ -110,6 +108,19 @@ impl PathfinderState {
             self.connect_outgoing_from(map_id);
         }
         self.ensure_map_topology();
+    }
+
+    pub(crate) fn prepare_data(&mut self, g: &GData, excluded_maps: &[String]) {
+        let excluded: FxHashSet<&str> = excluded_maps.iter().map(String::as_str).collect();
+        let transporter_places = g.npcs.get("transporter").and_then(|t| t.places.clone());
+        let selected = g.maps.iter().filter_map(|(map_name, map)| {
+            if map.ignore.unwrap_or(false) || excluded.contains(map_name.as_str()) {
+                return None;
+            }
+            let geometry = g.geometry.get(map_name)?;
+            Some((map_name.as_str(), map, geometry))
+        });
+        self.prepare_selected_maps(selected, transporter_places);
     }
 
     pub(crate) fn prepare_map(&mut self, g: &GData, map_name: &str) -> Option<()> {

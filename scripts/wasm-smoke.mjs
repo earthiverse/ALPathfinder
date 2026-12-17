@@ -192,6 +192,11 @@ test("types match exported WASM functions", () => {
 
 test("prepare skips excluded maps", () => {
   const g = createFixtureG();
+  // Fail if prepare reads excluded map data or unrelated NPCs
+  defineThrowingGetter(g.maps, "skipped");
+  defineThrowingGetter(g.geometry, "skipped");
+  defineThrowingGetter(g.npcs, "unused_npc");
+
   ALPathfinder.prepare(g, ["skipped"]);
 
   assert.equal(ALPathfinder.isWalkable("main", 0, 0), true);
@@ -203,6 +208,68 @@ test("prepare rejects non-array exclude list", () => {
 
   assert.throws(() => {
     ALPathfinder.prepare(g, "skipped");
+  });
+});
+
+test("prepare skips ignored map data", () => {
+  const g = createFixtureG();
+  g.maps.skipped = { ignore: true };
+  // Fail if prepare converts ignored map fields or geometry
+  defineThrowingGetter(g.maps.skipped, "spawns");
+  defineThrowingGetter(g.maps.skipped, "doors");
+  defineThrowingGetter(g.geometry, "skipped");
+
+  // Maps absent from G.geometry should be skipped before converting spawns
+  g.maps.no_geom = {};
+  defineThrowingGetter(g.maps.no_geom, "spawns");
+
+  g.maps.cave.ignore = false;
+
+  ALPathfinder.prepare(g);
+
+  assert.equal(ALPathfinder.isWalkable("cave", 0, 0), true);
+  assert.equal(ALPathfinder.isWalkable("skipped", 0, 0), false);
+  assert.equal(ALPathfinder.isWalkable("no_geom", 0, 0), false);
+});
+
+test("prepare preserves state on error", () => {
+  ALPathfinder.prepare(createFixtureG());
+
+  assert.throws(() => {
+    ALPathfinder.prepare(null);
+  });
+  assert.throws(() => {
+    ALPathfinder.prepare({
+      maps: { broken: { spawns: "bad", doors: [] } },
+      geometry: { broken: {} },
+      npcs: {},
+    });
+  });
+
+  assert.equal(ALPathfinder.isWalkable("main", 0, 0), true);
+  assert.equal(ALPathfinder.isWalkable("cave", 0, 0), true);
+});
+
+test("prepare caches transporter for reload", () => {
+  const g = createFixtureG();
+  g.maps.main.doors = [];
+  g.maps.main.npcs = [{ id: "transporter", position: [0, 0] }];
+  g.npcs.transporter = { places: { cave: 0, main: 0 } };
+
+  ALPathfinder.prepare(g);
+
+  const wasLoaded = ALPathfinder.prepareMap({ ...g, npcs: {} }, "main");
+  assert.equal(wasLoaded, true);
+
+  const path = ALPathfinder.getPath("main", 0, 0, "cave", 10, 10, { speed: 60 });
+  assert.notEqual(path, null);
+  const transportStep = path.find((step) => step.method === "transport");
+  assert.deepEqual(transportStep, {
+    map: "cave",
+    x: 0,
+    y: 0,
+    method: "transport",
+    spawn: 0,
   });
 });
 

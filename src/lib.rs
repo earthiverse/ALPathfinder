@@ -263,16 +263,17 @@ pub fn remove_map(map_name: &str) {
 
 #[wasm_bindgen(skip_typescript)]
 pub fn prepare(g_js: JsValue, exclude_maps: Option<JsValue>) -> Result<(), JsValue> {
-    // Convert 'G' to a variable we can use
-    let g: GData = from_value(g_js).map_err(JsValue::from)?;
-
-    // Convert excluded maps to a variable we can use
     let excluded_maps: Vec<String> = match exclude_maps {
         Some(v) if !v.is_null() && !v.is_undefined() => from_value(v).map_err(JsValue::from)?,
         _ => Vec::new(),
     };
 
-    write_state().prepare_data(&g, &excluded_maps);
+    let world = crate::wasm::extract_prepared_world(&g_js, &excluded_maps)?;
+    let selected = world
+        .maps
+        .iter()
+        .map(|(name, map, geometry)| (name.as_str(), map, geometry));
+    write_state().prepare_selected_maps(selected, world.transporter_places);
     Ok(())
 }
 
