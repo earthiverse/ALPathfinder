@@ -84,8 +84,16 @@ fn test_fractional_wall_strip_projects_outside() {
         .expect("expected safe walk from recovered point");
     assert_eq!((safe_step.x, safe_step.y), (-200.0, -150.0));
     assert!(
-        pf.get_path_nodes("halloween", recovered.x, recovered.y, "halloween", 0.0, 0.0, None)
-            .is_some()
+        pf.get_path_nodes(
+            "halloween",
+            recovered.x,
+            recovered.y,
+            "halloween",
+            0.0,
+            0.0,
+            None
+        )
+        .is_some()
     );
 }
 
@@ -156,8 +164,16 @@ fn test_hollow_obstacle_skips_inner_cavity() {
         ..Default::default()
     };
     assert!(
-        pf.get_path_nodes("main", recovered.x, recovered.y, "main", 0.0, 0.0, Some(&opts))
-            .is_some()
+        pf.get_path_nodes(
+            "main",
+            recovered.x,
+            recovered.y,
+            "main",
+            0.0,
+            0.0,
+            Some(&opts)
+        )
+        .is_some()
     );
 }
 
@@ -237,7 +253,10 @@ fn test_single_spawn_map_projects_to_spawn() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert_eq!(pf.find_closest_walkable("main", 15.0, 20.0, Some(4.0)), None);
+    assert_eq!(
+        pf.find_closest_walkable("main", 15.0, 20.0, Some(4.0)),
+        None
+    );
     assert_eq!(
         pf.find_closest_walkable("main", 15.0, 20.0, Some(5.0)),
         Some(SafeWalkPoint {

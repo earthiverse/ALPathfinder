@@ -16,7 +16,11 @@ fn test_door_deserialization() {
     }"#;
 
     let map: GMap = serde_json::from_str(json).expect("Should deserialize map with doors");
-    assert_eq!(map.doors.len(), 3, "Should have parsed 3 valid doors, skipping invalid/empty ones");
+    assert_eq!(
+        map.doors.len(),
+        3,
+        "Should have parsed 3 valid doors, skipping invalid/empty ones"
+    );
 
     // Door 1: Standard 7 elements
     let d1 = &map.doors[0];

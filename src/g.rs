@@ -108,9 +108,9 @@ impl<'de> Deserialize<'de> for GDoor {
     where
         D: Deserializer<'de>,
     {
-        deserializer.deserialize_any(GDoorVisitor)?.ok_or_else(|| {
-            serde::de::Error::custom("Door array must have at least 7 elements")
-        })
+        deserializer
+            .deserialize_any(GDoorVisitor)?
+            .ok_or_else(|| serde::de::Error::custom("Door array must have at least 7 elements"))
     }
 }
 

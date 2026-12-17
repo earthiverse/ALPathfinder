@@ -317,7 +317,9 @@ fn test_invalid_spawn_coordinates_skip_map() {
         ..Default::default()
     };
     valid_g.maps.insert("main".to_string(), valid_map);
-    valid_g.geometry.insert("main".to_string(), GGeometry::default());
+    valid_g
+        .geometry
+        .insert("main".to_string(), GGeometry::default());
 
     assert_eq!(pf.prepare_map(&valid_g, "main"), Some(()));
     assert!(pf.is_walkable("main", 10.0, 10.0));

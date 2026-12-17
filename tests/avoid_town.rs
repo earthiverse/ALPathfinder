@@ -72,8 +72,13 @@ fn test_avoid_town_blocks_graph_town_edges() {
     let mut g = GData::default();
 
     let map = GMap {
-        spawns: vec![[0.0, 0.0], [1000.0, 1000.0], [1000.0, -500.0], [0.0, -500.0]]
-            .into_boxed_slice(),
+        spawns: vec![
+            [0.0, 0.0],
+            [1000.0, 1000.0],
+            [1000.0, -500.0],
+            [0.0, -500.0],
+        ]
+        .into_boxed_slice(),
         ..Default::default()
     };
     g.maps.insert("avoid_wall_map".to_string(), map);

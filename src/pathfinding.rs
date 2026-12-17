@@ -49,12 +49,7 @@ pub(crate) fn get_edge_cost(
 }
 
 impl PathfinderState {
-    pub(crate) fn find_closest_node(
-        &self,
-        map_name: &str,
-        x: f32,
-        y: f32,
-    ) -> Option<NodeIndex> {
+    pub(crate) fn find_closest_node(&self, map_name: &str, x: f32, y: f32) -> Option<NodeIndex> {
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
@@ -108,26 +103,25 @@ impl PathfinderState {
             | PositionInTriangulation::NoTriangulation => return None,
         };
 
-        let try_candidate = |best: &mut Option<(NodeIndex, f32)>,
-                             node_index: NodeIndex,
-                             pos: Point2<f32>| {
-            let dx = pos.x - x;
-            let dy = pos.y - y;
-            let dist_sq = dx * dx + dy * dy;
-            if best.is_some_and(|(_, best_d2)| dist_sq >= best_d2) {
-                return;
-            }
-            if self.can_walk_path_on_grid(
-                grid,
-                map_name,
-                pos.x.trunc() as i32,
-                pos.y.trunc() as i32,
-                tx_i32,
-                ty_i32,
-            ) {
-                *best = Some((node_index, dist_sq));
-            }
-        };
+        let try_candidate =
+            |best: &mut Option<(NodeIndex, f32)>, node_index: NodeIndex, pos: Point2<f32>| {
+                let dx = pos.x - x;
+                let dy = pos.y - y;
+                let dist_sq = dx * dx + dy * dy;
+                if best.is_some_and(|(_, best_d2)| dist_sq >= best_d2) {
+                    return;
+                }
+                if self.can_walk_path_on_grid(
+                    grid,
+                    map_name,
+                    pos.x.trunc() as i32,
+                    pos.y.trunc() as i32,
+                    tx_i32,
+                    ty_i32,
+                ) {
+                    *best = Some((node_index, dist_sq));
+                }
+            };
 
         let mut best: Option<(NodeIndex, f32)> = None;
         for v_handle in local_vertices.into_iter().flatten() {
@@ -238,11 +232,7 @@ impl PathfinderState {
         y_to: f32,
         options: Option<&PathOptions>,
     ) -> Option<Vec<PathNode>> {
-        if !x_from.is_finite()
-            || !y_from.is_finite()
-            || !x_to.is_finite()
-            || !y_to.is_finite()
-        {
+        if !x_from.is_finite() || !y_from.is_finite() || !x_to.is_finite() || !y_to.is_finite() {
             return None;
         }
 
@@ -250,9 +240,7 @@ impl PathfinderState {
             .and_then(|o| o.speed)
             .filter(|&s| s.is_finite() && s > 0.0)
             .unwrap_or(50.0);
-        let avoid_maps: &[String] = options
-            .and_then(|o| o.avoid_maps.as_deref())
-            .unwrap_or(&[]);
+        let avoid_maps: &[String] = options.and_then(|o| o.avoid_maps.as_deref()).unwrap_or(&[]);
         let avoid_town = options.and_then(|o| o.avoid_town).unwrap_or(false);
 
         if avoid_maps
@@ -317,8 +305,7 @@ impl PathfinderState {
             return None;
         }
 
-        let start_or_end_is_bank =
-            self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
+        let start_or_end_is_bank = self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
         let graph = &self.graph;
 
         let avoided_map_vec = self.build_avoided_map_vec(avoid_maps);
@@ -373,7 +360,10 @@ impl PathfinderState {
             && let Some(town_spawn) = self.map_by_id(start_map_id).and_then(|m| m.town_spawn)
             && town_spawn != start_node
         {
-            let walk_cost = best_result.as_ref().map(|(cost, _)| *cost).unwrap_or(f32::MAX);
+            let walk_cost = best_result
+                .as_ref()
+                .map(|(cost, _)| *cost)
+                .unwrap_or(f32::MAX);
 
             if TOWN_WARP_COST < walk_cost
                 && let Some((from_town_cost, mut town_path)) = astar(

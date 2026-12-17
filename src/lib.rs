@@ -254,9 +254,7 @@ pub fn prepare(g_js: JsValue, exclude_maps: Option<JsValue>) -> Result<(), JsVal
 
     // Convert excluded maps to a variable we can use
     let excluded_maps: Vec<String> = match exclude_maps {
-        Some(v) if !v.is_null() && !v.is_undefined() => {
-            from_value(v).map_err(JsValue::from)?
-        }
+        Some(v) if !v.is_null() && !v.is_undefined() => from_value(v).map_err(JsValue::from)?,
         _ => Vec::new(),
     };
 

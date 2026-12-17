@@ -1,6 +1,8 @@
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use spade::handles::{FixedDirectedEdgeHandle, FixedFaceHandle, FixedVertexHandle, InnerTag};
-use spade::{Intersection, LineIntersectionIterator, Point2, PositionInTriangulation, Triangulation};
+use spade::{
+    Intersection, LineIntersectionIterator, Point2, PositionInTriangulation, Triangulation,
+};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -580,7 +582,13 @@ fn find_closest_walkable_on_grid(
                 (b.x as f64, b.y as f64),
             );
             let next_d2 = entry_dist_sq.max(edge_d2);
-            push_face_candidate(&mut heap, &mut best_entry, Some(neighbor), next_d2, best_dist_sq);
+            push_face_candidate(
+                &mut heap,
+                &mut best_entry,
+                Some(neighbor),
+                next_d2,
+                best_dist_sq,
+            );
         }
     }
 
@@ -668,14 +676,7 @@ impl PathfinderState {
         )
     }
 
-    pub(crate) fn can_walk_path(
-        &self,
-        map_name: &str,
-        x1: i32,
-        y1: i32,
-        x2: i32,
-        y2: i32,
-    ) -> bool {
+    pub(crate) fn can_walk_path(&self, map_name: &str, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
         let Some(grid) = self.grid_by_name(map_name) else {
             return false;
         };
@@ -691,11 +692,7 @@ impl PathfinderState {
         x_to: f32,
         y_to: f32,
     ) -> Option<SafeWalkPoint> {
-        if !x_from.is_finite()
-            || !y_from.is_finite()
-            || !x_to.is_finite()
-            || !y_to.is_finite()
-        {
+        if !x_from.is_finite() || !y_from.is_finite() || !x_to.is_finite() || !y_to.is_finite() {
             return None;
         }
 

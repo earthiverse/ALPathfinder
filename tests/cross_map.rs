@@ -83,7 +83,10 @@ fn test_cross_map_navigation_and_early_exit() {
 
     // 1. Path from Map A to Map C successfully navigates through doors
     let path = pf.get_path_nodes("map_a", 0.0, 0.0, "map_c", 50.0, 0.0, None);
-    assert!(path.is_some(), "Expected cross-map path from map_a to map_c");
+    assert!(
+        path.is_some(),
+        "Expected cross-map path from map_a to map_c"
+    );
     let nodes = path.unwrap();
     assert!(!nodes.is_empty());
     assert_eq!(nodes.last().unwrap().map, "map_c");
@@ -213,7 +216,12 @@ fn test_bank_penalty_routing() {
     assert!(path.is_some());
     let nodes = path.unwrap();
     let maps_visited: Vec<&str> = nodes.iter().map(|n| n.map.as_str()).collect();
-    assert!(!maps_visited.contains(&"bank"), "Path should not go through bank!");
-    assert!(maps_visited.contains(&"map_b"), "Path should route through map_b!");
+    assert!(
+        !maps_visited.contains(&"bank"),
+        "Path should not go through bank!"
+    );
+    assert!(
+        maps_visited.contains(&"map_b"),
+        "Path should route through map_b!"
+    );
 }
-

@@ -27,13 +27,8 @@ impl HasPosition for CdtVertex {
     }
 }
 
-pub(crate) type Cdt = ConstrainedDelaunayTriangulation<
-    CdtVertex,
-    (),
-    EdgeData,
-    (),
-    HierarchyHintGenerator<f32>,
->;
+pub(crate) type Cdt =
+    ConstrainedDelaunayTriangulation<CdtVertex, (), EdgeData, (), HierarchyHintGenerator<f32>>;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EdgeData {
@@ -216,7 +211,11 @@ impl PathfinderState {
                 continue;
             };
             for exit in &map_data.exits {
-                if self.maps.get(exit.target_map_id).is_some_and(Option::is_some) {
+                if self
+                    .maps
+                    .get(exit.target_map_id)
+                    .is_some_and(Option::is_some)
+                {
                     let idx = from_map * map_count + exit.target_map_id;
                     if exit.cost < dist[idx] {
                         dist[idx] = exit.cost;

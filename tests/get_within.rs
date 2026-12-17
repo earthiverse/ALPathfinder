@@ -41,7 +41,15 @@ fn test_stops_early_on_open_path() {
     pf.prepare_map(&g, "main").expect("prepare main");
 
     let path = pf
-        .get_path_nodes("main", 0.0, 0.0, "main", 100.0, 0.0, Some(&within_opts(40.0)))
+        .get_path_nodes(
+            "main",
+            0.0,
+            0.0,
+            "main",
+            100.0,
+            0.0,
+            Some(&within_opts(40.0)),
+        )
         .expect("Expected path on open map");
     assert_eq!(path.len(), 1);
     assert_eq!(path[0].map, "main");
@@ -222,7 +230,15 @@ fn test_prefers_faster_route_around_pillar() {
     pf.prepare_map(&g, "main").expect("prepare main");
 
     let path = pf
-        .get_path_nodes("main", 0.0, 0.0, "main", 100.0, 0.0, Some(&within_opts(75.0)))
+        .get_path_nodes(
+            "main",
+            0.0,
+            0.0,
+            "main",
+            100.0,
+            0.0,
+            Some(&within_opts(75.0)),
+        )
         .expect("Expected path around pillar");
     let last = path.last().unwrap();
 
@@ -252,7 +268,15 @@ fn test_reaches_near_side_of_disconnected_room() {
     pf.prepare_map(&g, "main").expect("prepare main");
 
     let path = pf
-        .get_path_nodes("main", 0.0, 0.0, "main", 100.0, 0.0, Some(&within_opts(35.0)))
+        .get_path_nodes(
+            "main",
+            0.0,
+            0.0,
+            "main",
+            100.0,
+            0.0,
+            Some(&within_opts(35.0)),
+        )
         .expect("Expected path to near side of sealed room");
     let last = path.last().unwrap();
     assert!(last.x <= 71.0);
@@ -260,7 +284,15 @@ fn test_reaches_near_side_of_disconnected_room() {
     assert!(pf.is_walkable("main", last.x, last.y));
 
     assert_eq!(
-        pf.get_path_nodes("main", 0.0, 0.0, "main", 100.0, 0.0, Some(&within_opts(5.0))),
+        pf.get_path_nodes(
+            "main",
+            0.0,
+            0.0,
+            "main",
+            100.0,
+            0.0,
+            Some(&within_opts(5.0))
+        ),
         None
     );
 }
@@ -284,7 +316,15 @@ fn test_prefers_near_side_over_wall_detour() {
     pf.prepare_map(&g, "main").expect("prepare main");
 
     let path = pf
-        .get_path_nodes("main", 0.0, 0.0, "main", 100.0, 0.0, Some(&within_opts(40.0)))
+        .get_path_nodes(
+            "main",
+            0.0,
+            0.0,
+            "main",
+            100.0,
+            0.0,
+            Some(&within_opts(40.0)),
+        )
         .expect("Expected path to near side of wall");
     let last = path.last().unwrap();
     assert!(last.x <= 91.0);
@@ -642,7 +682,15 @@ fn test_reaches_target_outside_convex_hull() {
     pf.prepare_map(&g, "main").expect("prepare main");
 
     let path = pf
-        .get_path_nodes("main", 0.0, 0.0, "main", 120.0, 0.0, Some(&within_opts(30.0)))
+        .get_path_nodes(
+            "main",
+            0.0,
+            0.0,
+            "main",
+            120.0,
+            0.0,
+            Some(&within_opts(30.0)),
+        )
         .expect("Expected path reaching inside convex hull within radius");
     let last = path.last().unwrap();
     assert!((last.x - 90.0).abs() < 1e-3);
@@ -651,7 +699,15 @@ fn test_reaches_target_outside_convex_hull() {
     assert!(pf.is_walkable("main", last.x, last.y));
 
     assert_eq!(
-        pf.get_path_nodes("main", 0.0, 0.0, "main", 120.0, 0.0, Some(&within_opts(10.0))),
+        pf.get_path_nodes(
+            "main",
+            0.0,
+            0.0,
+            "main",
+            120.0,
+            0.0,
+            Some(&within_opts(10.0))
+        ),
         None
     );
 }

@@ -349,7 +349,10 @@ impl PathfinderState {
                         map_id,
                         point,
                     );
-                    if triangulation.insert(CdtVertex { point, node_index }).is_err() {
+                    if triangulation
+                        .insert(CdtVertex { point, node_index })
+                        .is_err()
+                    {
                         continue;
                     }
 

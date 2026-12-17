@@ -104,12 +104,16 @@ fn test_stops_at_convex_hull_boundary() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    let horizontal = pf.get_safe_walk_node("main", 10.0, 10.0, 200.0, 10.0).unwrap();
+    let horizontal = pf
+        .get_safe_walk_node("main", 10.0, 10.0, 200.0, 10.0)
+        .unwrap();
     assert!((horizontal.x - 90.0).abs() < 1e-3);
     assert!((horizontal.y - 10.0).abs() < 1e-3);
     assert!(pf.is_walkable("main", horizontal.x, horizontal.y));
 
-    let diagonal = pf.get_safe_walk_node("main", 10.0, 10.0, 200.0, 200.0).unwrap();
+    let diagonal = pf
+        .get_safe_walk_node("main", 10.0, 10.0, 200.0, 200.0)
+        .unwrap();
     assert!((diagonal.x - 50.0).abs() < 1e-3);
     assert!((diagonal.y - 50.0).abs() < 1e-3);
     assert!(pf.is_walkable("main", diagonal.x, diagonal.y));
@@ -134,13 +138,17 @@ fn test_stops_at_diagonal_wall_hit() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    let left_hit = pf.get_safe_walk_node("main", 3.7, -11.3, 97.3, 61.9).unwrap();
+    let left_hit = pf
+        .get_safe_walk_node("main", 3.7, -11.3, 97.3, 61.9)
+        .unwrap();
     let expected_left_y = -11.3 + ((41.0 - 3.7) / (97.3 - 3.7)) * (61.9 + 11.3);
     assert!(left_hit.x <= 41.0 && left_hit.x > 40.99);
     assert!((left_hit.y - expected_left_y).abs() < 1e-2);
     assert!(pf.is_walkable("main", left_hit.x, left_hit.y));
 
-    let right_hit = pf.get_safe_walk_node("main", 97.3, 61.9, 3.7, -11.3).unwrap();
+    let right_hit = pf
+        .get_safe_walk_node("main", 97.3, 61.9, 3.7, -11.3)
+        .unwrap();
     let expected_right_y = 61.9 + ((59.0 - 97.3) / (3.7 - 97.3)) * (-11.3 - 61.9);
     assert!(right_hit.x >= 59.0 && right_hit.x < 59.01);
     assert!((right_hit.y - expected_right_y).abs() < 1e-2);
@@ -151,8 +159,7 @@ fn test_stops_at_diagonal_wall_hit() {
 fn test_stops_at_wall_corner_entry() {
     let mut g = GData::default();
     let map_data = GMap {
-        spawns: vec![[0.0, 50.0], [100.0, 50.0], [0.0, -150.0], [100.0, -150.0]]
-            .into_boxed_slice(),
+        spawns: vec![[0.0, 50.0], [100.0, 50.0], [0.0, -150.0], [100.0, -150.0]].into_boxed_slice(),
         ..Default::default()
     };
     g.maps.insert("main".to_string(), map_data);
@@ -229,7 +236,9 @@ fn test_grazes_wall_edge_without_stopping() {
         })
     );
 
-    let clipped = pf.get_safe_walk_node("main", 20.0, -55.0, 62.0, -13.0).unwrap();
+    let clipped = pf
+        .get_safe_walk_node("main", 20.0, -55.0, 62.0, -13.0)
+        .unwrap();
     assert!(clipped.x <= 41.0 && clipped.x > 40.99);
     assert!((clipped.y - (-34.0)).abs() < 1e-2);
     assert!(pf.is_walkable("main", clipped.x, clipped.y));

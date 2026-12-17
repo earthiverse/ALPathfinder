@@ -229,8 +229,7 @@ fn closest_point_in_face_and_disk(
 
     let mut best_raw: Option<(f64, f64, f64)> = None;
     for (a, b) in [(v0, v1), (v1, v2), (v2, v0)] {
-        if let Some((qx, qy, d2)) =
-            closest_point_on_segment_in_disk_f64(from_t, a, b, target_t, r)
+        if let Some((qx, qy, d2)) = closest_point_on_segment_in_disk_f64(from_t, a, b, target_t, r)
             && best_raw.is_none_or(|(_, _, best_d2)| d2 < best_d2)
         {
             best_raw = Some((qx, qy, d2));
@@ -481,11 +480,7 @@ impl PathfinderState {
         avoid_maps: &[String],
         avoid_town: bool,
     ) -> Option<Vec<PathNode>> {
-        if !x_from.is_finite()
-            || !y_from.is_finite()
-            || !x_to.is_finite()
-            || !y_to.is_finite()
-        {
+        if !x_from.is_finite() || !y_from.is_finite() || !x_to.is_finite() || !y_to.is_finite() {
             return None;
         }
 
@@ -532,7 +527,12 @@ impl PathfinderState {
                 if let Some((q, dist)) =
                     closest_point_in_face_and_disk(end_grid, face, v.position(), target, radius)
                 {
-                    update_terminal(&mut terminal_goals, v.data().node_index, dist / base_speed, q);
+                    update_terminal(
+                        &mut terminal_goals,
+                        v.data().node_index,
+                        dist / base_speed,
+                        q,
+                    );
                 }
             }
         }
@@ -593,9 +593,9 @@ impl PathfinderState {
                 find_direct_within_point(start_grid, &walkable_faces, from, target, radius)
             {
                 let cost = d as f32 / base_speed;
-                let min_possible =
-                    (dist_f64(point_to_tuple(from), point_to_tuple(target)) - radius as f64)
-                        .max(0.0);
+                let min_possible = (dist_f64(point_to_tuple(from), point_to_tuple(target))
+                    - radius as f64)
+                    .max(0.0);
                 // Only skip A* when the direct walk achieves the straight-line lower bound.
                 if (avoid_town || cost < TOWN_WARP_COST) && d <= min_possible + 1e-3 {
                     return Some(vec![move_node(map_to_name, pt)]);
@@ -623,12 +623,13 @@ impl PathfinderState {
             return direct_best.map(|(_, pt)| vec![move_node(map_to_name, pt)]);
         };
 
-        let start_or_end_is_bank =
-            self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
+        let start_or_end_is_bank = self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
         let avoided_map_vec = self.build_avoided_map_vec(avoid_maps);
-        let start_walk_cost =
-            dist_f64(point_to_tuple(from), point_to_tuple(self.graph[start_node].point)) as f32
-                / base_speed;
+        let start_walk_cost = dist_f64(
+            point_to_tuple(from),
+            point_to_tuple(self.graph[start_node].point),
+        ) as f32
+            / base_speed;
 
         let mut best_result = self
             .astar_within(
@@ -741,8 +742,7 @@ fn find_direct_within_point(
     for &face in walkable_faces {
         if let Some((q, dist)) = closest_point_in_face_and_disk(grid, face, from, target, radius) {
             let d = dist as f64;
-            if best.is_none_or(|(best_d, _)| d < best_d)
-                && can_walk_segment_on_grid(grid, from, q)
+            if best.is_none_or(|(best_d, _)| d < best_d) && can_walk_segment_on_grid(grid, from, q)
             {
                 best = Some((d, q));
             }
@@ -764,10 +764,7 @@ fn refine_within_path(
     }
 
     // Never shortcut before the final map transition or town warp.
-    let stretch_start = path
-        .iter()
-        .rposition(|n| n.method != "move")
-        .unwrap_or(0);
+    let stretch_start = path.iter().rposition(|n| n.method != "move").unwrap_or(0);
 
     let target_t = point_to_tuple(target);
     let r = radius as f64;
