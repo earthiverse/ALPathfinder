@@ -380,7 +380,13 @@ impl PathfinderState {
                 let d = dist_f64(point_to_tuple(current.point), point_to_tuple(target)) as f32;
                 return (d - radius).max(0.0) / base_speed;
             }
-            self.cross_map_heuristic(current.map_id, current.point, end_map_id, base_speed)
+            self.cross_map_heuristic(
+                current.map_id,
+                current.point,
+                end_map_id,
+                base_speed,
+                start_or_end_is_bank,
+            )
         };
 
         let mut open = BinaryHeap::new();

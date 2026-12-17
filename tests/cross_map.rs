@@ -1,5 +1,6 @@
-use alpathfinder::Pathfinder;
-use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
+use alpathfinder::g::{GData, GDoor, GGeometry, GMap, GMapNpc, GNpc};
+use alpathfinder::{PathOptions, Pathfinder};
+use std::collections::HashMap;
 
 #[test]
 fn test_cross_map_navigation_and_early_exit() {
@@ -224,4 +225,292 @@ fn test_bank_penalty_routing() {
         maps_visited.contains(&"map_b"),
         "Path should route through map_b!"
     );
+}
+
+#[test]
+fn test_bank_target_uses_faster_indirect_door() {
+    let mut g = GData::default();
+
+    // Direct door to bank lands 5000px from goal; indirect route via annex lands right at goal
+    let main_map = GMap {
+        spawns: vec![[0.0, 0.0], [10.0, 0.0], [-100.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 10.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "bank".to_string(),
+                spawn_to: 0,
+                spawn_from: 1,
+                requires_key: false,
+                key: None,
+            },
+            GDoor {
+                x: -100.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "annex".to_string(),
+                spawn_to: 0,
+                spawn_from: 2,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+    g.geometry.insert("main".to_string(), GGeometry::default());
+
+    let annex_map = GMap {
+        spawns: vec![[0.0, 0.0], [50.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 50.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "bank".to_string(),
+            spawn_to: 1,
+            spawn_from: 1,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("annex".to_string(), annex_map);
+    g.geometry.insert("annex".to_string(), GGeometry::default());
+
+    let bank_map = GMap {
+        spawns: vec![[0.0, 0.0], [5000.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("bank".to_string(), bank_map);
+    g.geometry.insert("bank".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(true),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("main", 0.0, 0.0, "bank", 5000.0, 0.0, Some(&opts))
+        .expect("Expected path to bank");
+    let maps_visited: Vec<&str> = path.iter().map(|n| n.map.as_str()).collect();
+    assert!(maps_visited.contains(&"annex"));
+
+    let within_opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(true),
+        get_within: Some(20.0),
+        ..Default::default()
+    };
+    let within_path = pf
+        .get_path_nodes("main", 0.0, 0.0, "bank", 5000.0, 0.0, Some(&within_opts))
+        .expect("Expected within path to bank");
+    let within_maps: Vec<&str> = within_path.iter().map(|n| n.map.as_str()).collect();
+    assert!(within_maps.contains(&"annex"));
+}
+
+#[test]
+fn test_zone_leave_ignores_origin_distance() {
+    let mut g = GData::default();
+
+    // Entering zone_dungeon at x = 2500 can immediately leave to main without walking to (0, 0)
+    let entry_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "slow_map".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "zone_dungeon".to_string(),
+                spawn_to: 1,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("entry".to_string(), entry_map);
+    g.geometry.insert("entry".to_string(), GGeometry::default());
+
+    let slow_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "goal".to_string(),
+            spawn_to: 0,
+            spawn_from: 0,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("slow_map".to_string(), slow_map);
+    g.geometry
+        .insert("slow_map".to_string(), GGeometry::default());
+
+    let zone_map = GMap {
+        spawns: vec![[0.0, 0.0], [2500.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("zone_dungeon".to_string(), zone_map);
+    g.geometry
+        .insert("zone_dungeon".to_string(), GGeometry::default());
+
+    let main_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "goal".to_string(),
+            spawn_to: 1,
+            spawn_from: 0,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+    g.geometry.insert("main".to_string(), GGeometry::default());
+
+    let goal_map = GMap {
+        spawns: vec![[0.0, 0.0], [1500.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("goal".to_string(), goal_map);
+    g.geometry.insert("goal".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(true),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("entry", 0.0, 0.0, "goal", 1500.0, 0.0, Some(&opts))
+        .expect("Expected path to goal");
+    assert!(path.iter().any(|n| n.method == "leave"));
+}
+
+#[test]
+fn test_transporter_reach_subtracts_interaction_radius() {
+    let mut g = GData::default();
+
+    // Arrival on hub at x = 140 sits inside the transporter's 150px reach without walking to (0, 0)
+    let entry_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "slow_map".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "hub".to_string(),
+                spawn_to: 1,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("entry".to_string(), entry_map);
+    g.geometry.insert("entry".to_string(), GGeometry::default());
+
+    let slow_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "goal".to_string(),
+            spawn_to: 0,
+            spawn_from: 0,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("slow_map".to_string(), slow_map);
+    g.geometry
+        .insert("slow_map".to_string(), GGeometry::default());
+
+    let hub_map = GMap {
+        spawns: vec![[0.0, 0.0], [140.0, 0.0]].into_boxed_slice(),
+        npcs: Some(
+            vec![GMapNpc {
+                id: "transporter".to_string(),
+                position: Some([0.0, 0.0]),
+                positions: None,
+            }]
+            .into_boxed_slice(),
+        ),
+        ..Default::default()
+    };
+    g.maps.insert("hub".to_string(), hub_map);
+    g.geometry.insert("hub".to_string(), GGeometry::default());
+
+    let goal_map = GMap {
+        spawns: vec![[0.0, 0.0], [140.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("goal".to_string(), goal_map);
+    g.geometry.insert("goal".to_string(), GGeometry::default());
+
+    g.npcs.insert(
+        "transporter".to_string(),
+        GNpc {
+            places: Some(HashMap::from([("goal".to_string(), 1)])),
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(true),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("entry", 0.0, 0.0, "goal", 140.0, 0.0, Some(&opts))
+        .expect("Expected path via transporter");
+    assert!(path.iter().any(|n| n.method == "transport"));
 }

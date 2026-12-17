@@ -69,17 +69,44 @@ pub(crate) struct CheatPath {
     pub(crate) y2: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ExitReach {
+    Anywhere,
+    Circle { center: Point2<f32>, radius: f32 },
+    Rect { min: Point2<f32>, max: Point2<f32> },
+}
+
+impl ExitReach {
+    #[inline]
+    pub(crate) fn min_walk_distance(&self, point: Point2<f32>) -> f32 {
+        match *self {
+            Self::Anywhere => 0.0,
+            Self::Circle { center, radius } => {
+                let dx = point.x - center.x;
+                let dy = point.y - center.y;
+                ((dx * dx + dy * dy).sqrt() - radius).max(0.0)
+            }
+            Self::Rect { min, max } => {
+                let dx = (min.x - point.x).max(point.x - max.x).max(0.0);
+                let dy = (min.y - point.y).max(point.y - max.y).max(0.0);
+                (dx * dx + dy * dy).sqrt()
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MapExit {
-    pub(crate) point: Point2<f32>,
+    pub(crate) reach: ExitReach,
     pub(crate) target_map_id: usize,
     pub(crate) cost: f32,
+    pub(crate) has_bank_penalty: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct OutgoingLink {
     pub(crate) source_nodes: Vec<NodeIndex>,
-    pub(crate) origin_point: Point2<f32>,
+    pub(crate) reach: ExitReach,
     pub(crate) target_map: String,
     pub(crate) target_spawn: usize,
     pub(crate) edge: Edge,

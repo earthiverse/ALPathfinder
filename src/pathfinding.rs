@@ -192,6 +192,7 @@ impl PathfinderState {
         current_point: Point2<f32>,
         goal_map_id: usize,
         base_speed: f32,
+        start_or_end_is_bank: bool,
     ) -> f32 {
         let map_count = self.maps.len();
         let mut min_h = f32::MAX;
@@ -200,9 +201,13 @@ impl PathfinderState {
                 if exit.target_map_id < map_count && goal_map_id < map_count {
                     let rem = self.map_distances[exit.target_map_id * map_count + goal_map_id];
                     if !rem.is_infinite() {
-                        let dx = exit.point.x - current_point.x;
-                        let dy = exit.point.y - current_point.y;
-                        let h = (dx * dx + dy * dy).sqrt() / base_speed + exit.cost + rem;
+                        let walk_cost = exit.reach.min_walk_distance(current_point) / base_speed;
+                        let penalty = if !start_or_end_is_bank && exit.has_bank_penalty {
+                            BANK_PENALTY
+                        } else {
+                            0.0
+                        };
+                        let h = walk_cost + exit.cost + penalty + rem;
                         if h < min_h {
                             min_h = h;
                         }
@@ -342,7 +347,13 @@ impl PathfinderState {
                 return (dx * dx + dy * dy).sqrt() / base_speed;
             }
 
-            self.cross_map_heuristic(current.map_id, current.point, goal.map_id, base_speed)
+            self.cross_map_heuristic(
+                current.map_id,
+                current.point,
+                goal.map_id,
+                base_speed,
+                start_or_end_is_bank,
+            )
         };
 
         // A* pathfinding from start_node

@@ -11,7 +11,7 @@ use std::mem;
 
 use crate::g::{GData, GGeometry, GMap};
 use crate::state::{
-    BANK_PENALTY, Cdt, CdtVertex, CheatPath, Edge, MapData, MapExit, Node, OutgoingLink,
+    Cdt, CdtVertex, CheatPath, Edge, ExitReach, MapData, MapExit, Node, OutgoingLink,
     PathfinderState, point_key,
 };
 use crate::walkability::is_walkable_grid;
@@ -21,7 +21,8 @@ const BASE_V: i32 = 7;
 const BASE_VN: i32 = 2;
 
 const DOOR_RADIUS: f32 = 40.0;
-const TRANSPORT_RADIUS_SQUARED: f32 = 22500.0; // 150^2
+const TRANSPORT_RADIUS: f32 = 150.0;
+const TRANSPORT_RADIUS_SQUARED: f32 = TRANSPORT_RADIUS * TRANSPORT_RADIUS;
 
 pub(crate) fn has_transporter_npc(map: &GMap) -> bool {
     map.npcs
@@ -331,11 +332,6 @@ impl PathfinderState {
                 Point2::new(spawn_x, spawn_y - door.height),
             ];
 
-            let mut exit_cost = 0.812;
-            if !is_bank && door.map_to.starts_with("bank") {
-                exit_cost += BANK_PENALTY;
-            }
-
             let edge = if door.requires_key {
                 Edge::Enter(Box::new((door.spawn_to, door.key.clone())))
             } else {
@@ -350,10 +346,21 @@ impl PathfinderState {
                 .map(|n| n.data().node_index)
                 .collect();
 
+            // Enclose both the door query box and inserted spawn points so heuristic walk estimates never overshoot
+            let mut reach_min_x = rect_min_x.min(rect_max_x);
+            let mut reach_max_x = rect_min_x.max(rect_max_x);
+            let mut reach_min_y = rect_min_y.min(rect_max_y);
+            let mut reach_max_y = rect_min_y.max(rect_max_y);
+
             for point in points {
                 if !point.x.is_finite() || !point.y.is_finite() {
                     continue;
                 }
+                reach_min_x = reach_min_x.min(point.x);
+                reach_max_x = reach_max_x.max(point.x);
+                reach_min_y = reach_min_y.min(point.y);
+                reach_max_y = reach_max_y.max(point.y);
+
                 let node_index = get_or_add_local_node(
                     &mut self.graph,
                     &mut local_nodes,
@@ -367,11 +374,14 @@ impl PathfinderState {
 
             outgoing_links.push(OutgoingLink {
                 source_nodes,
-                origin_point: Point2::new(spawn_x, spawn_y),
+                reach: ExitReach::Rect {
+                    min: Point2::new(reach_min_x, reach_min_y),
+                    max: Point2::new(reach_max_x, reach_max_y),
+                },
                 target_map: door.map_to.clone(),
                 target_spawn: door.spawn_to as usize,
                 edge,
-                exit_cost,
+                exit_cost: 0.812,
             });
         }
 
@@ -419,7 +429,10 @@ impl PathfinderState {
                         }
                         outgoing_links.push(OutgoingLink {
                             source_nodes: source_nodes.clone(),
-                            origin_point: point,
+                            reach: ExitReach::Circle {
+                                center: point,
+                                radius: TRANSPORT_RADIUS,
+                            },
                             target_map: destination_map_name.clone(),
                             target_spawn: destination_spawn_index as usize,
                             edge: Edge::Transport(destination_spawn_index),
@@ -438,7 +451,7 @@ impl PathfinderState {
                 .collect();
             outgoing_links.push(OutgoingLink {
                 source_nodes,
-                origin_point: Point2::new(0.0, 0.0),
+                reach: ExitReach::Anywhere,
                 target_map: "main".to_string(),
                 target_spawn: 0,
                 edge: Edge::Leave(0),
@@ -595,6 +608,7 @@ impl PathfinderState {
             return;
         };
 
+        let source_is_bank = self.map_is_bank(from_map_id);
         let mut new_exits: Vec<MapExit> = Vec::new();
         for link in &links {
             let Some(&target_map_id) = self.map_indices.get(&link.target_map) else {
@@ -610,10 +624,14 @@ impl PathfinderState {
             for &src_node in &link.source_nodes {
                 self.graph.add_edge(src_node, dest_node, link.edge.clone());
             }
+            let has_bank_penalty = matches!(link.edge, Edge::Door(_))
+                && !source_is_bank
+                && self.map_is_bank(target_map_id);
             new_exits.push(MapExit {
-                point: link.origin_point,
+                reach: link.reach,
                 target_map_id,
                 cost: link.exit_cost,
+                has_bank_penalty,
             });
         }
 
@@ -646,6 +664,7 @@ impl PathfinderState {
             }
         }
 
+        let target_is_bank = self.map_is_bank(target_map_id);
         for (from_map_id, link) in incoming {
             let Some(&dest_node) = target_spawns.get(link.target_spawn) else {
                 continue;
@@ -653,11 +672,15 @@ impl PathfinderState {
             for &src_node in &link.source_nodes {
                 self.graph.add_edge(src_node, dest_node, link.edge.clone());
             }
+            let source_is_bank = self.map_is_bank(from_map_id);
+            let has_bank_penalty =
+                matches!(link.edge, Edge::Door(_)) && !source_is_bank && target_is_bank;
             if let Some(Some(from_map)) = self.maps.get_mut(from_map_id) {
                 from_map.exits.push(MapExit {
-                    point: link.origin_point,
+                    reach: link.reach,
                     target_map_id,
                     cost: link.exit_cost,
+                    has_bank_penalty,
                 });
                 self.topology_dirty = true;
             }
