@@ -19,6 +19,7 @@ pub(crate) struct HeuristicTarget {
     pub(crate) base_speed: f32,
     pub(crate) is_bank_endpoint: bool,
     pub(crate) can_use_town: bool,
+    pub(crate) no_town_map_id: Option<usize>,
 }
 
 #[inline]
@@ -196,8 +197,8 @@ impl PathfinderState {
             .collect()
     }
 
-    fn town_point_for_map(&self, map_id: usize, can_use_town: bool) -> Option<Point2<f32>> {
-        if !can_use_town {
+    fn town_point_for_map(&self, map_id: usize, target: &HeuristicTarget) -> Option<Point2<f32>> {
+        if !target.can_use_town || target.no_town_map_id == Some(map_id) {
             return None;
         }
         let town_node = self.map_by_id(map_id)?.town_spawn?;
@@ -247,7 +248,7 @@ impl PathfinderState {
             return None;
         }
         let exits = self.map_by_id(current_map_id)?.exits.as_slice();
-        let town_point = self.town_point_for_map(current_map_id, target.can_use_town);
+        let town_point = self.town_point_for_map(current_map_id, target);
         let portal_cap =
             self.min_same_map_portal_cost(current_map_id, current_point, town_point, target);
 
@@ -306,7 +307,7 @@ impl PathfinderState {
         };
 
         let mut min_h = walk_to_disk(current_point);
-        if let Some(tp) = self.town_point_for_map(current_map_id, target.can_use_town) {
+        if let Some(tp) = self.town_point_for_map(current_map_id, target) {
             min_h = min_h.min(TOWN_WARP_COST + walk_to_disk(tp));
         }
         if let Some(detour) = self.min_exit_detour_cost(current_map_id, current_point, target) {
@@ -362,12 +363,13 @@ impl PathfinderState {
             );
         }
 
-        let direct_dist_sq = (x_to - x_from) * (x_to - x_from) + (y_to - y_from) * (y_to - y_from);
-        let walk_faster_than_town =
-            direct_dist_sq < (TOWN_WARP_COST * base_speed) * (TOWN_WARP_COST * base_speed);
+        let origin_point = Point2::new(x_from, y_from);
+        let direct_dist =
+            (((x_to as f64) - (x_from as f64)).hypot((y_to as f64) - (y_from as f64))) as f32;
+        let direct_cost = direct_dist / base_speed;
+        let mut best_candidate: Option<(f32, Vec<PathNode>)> = None;
 
         if map_from_name == map_to_name
-            && (avoid_town || walk_faster_than_town)
             && self.can_walk_path(
                 map_from_name,
                 x_from as i32,
@@ -376,8 +378,7 @@ impl PathfinderState {
                 y_to as i32,
             )
         {
-            // The path is walkable and faster than town warp
-            let path = vec![PathNode {
+            let direct_path = vec![PathNode {
                 map: map_to_name.to_string(),
                 x: x_to,
                 y: y_to,
@@ -385,7 +386,11 @@ impl PathfinderState {
                 spawn: None,
                 key: None,
             }];
-            return Some(path);
+            if avoid_town || direct_cost < TOWN_WARP_COST {
+                // Direct walk is unobstructed and faster than any town warp
+                return Some(direct_path);
+            }
+            best_candidate = Some((direct_cost, direct_path));
         }
 
         // Find closest existing nodes
@@ -404,9 +409,11 @@ impl PathfinderState {
 
         let avoided_map_vec = self.build_avoided_map_vec(avoid_maps);
 
-        // Reject every transition *into* an avoided map, and optionally avoid town warp
+        // Reject avoided maps and start-map town edges (handled directly by the town-warp candidate below)
         let search_graph = EdgeFiltered::from_fn(graph, |edge| {
-            if avoid_town && matches!(edge.weight(), Edge::Town) {
+            if matches!(edge.weight(), Edge::Town)
+                && (avoid_town || graph[edge.source()].map_id == start_map_id)
+            {
                 return false;
             }
             avoided_map_vec
@@ -433,76 +440,221 @@ impl PathfinderState {
             base_speed,
             is_bank_endpoint: start_or_end_is_bank,
             can_use_town: !avoid_town,
+            no_town_map_id: Some(start_map_id),
         };
         let heuristic_fn = |node: NodeIndex| {
             let current = &graph[node];
             self.estimate_to_goal(current.map_id, current.point, &heuristic_target)
         };
 
-        // A* pathfinding from start_node
-        let mut best_result = astar(
+        // Build and score the simplified walk path from the caller's actual start coordinates
+        let walk_search = astar(
             &search_graph,
             start_node,
             |node| node == end_node,
             edge_cost_fn,
             heuristic_fn,
         );
-        let mut town_warp_first = false;
+        if let Some((_raw_cost, ref walk_nodes)) = walk_search {
+            let built = build_path(
+                self,
+                walk_nodes,
+                map_to_name,
+                x_to,
+                y_to,
+                base_speed,
+                start_or_end_is_bank,
+                false,
+                avoid_town,
+            );
+            let simplified = simplify_path(self, &built, map_from_name, origin_point);
+            let walk_cost = path_travel_cost(
+                self,
+                &simplified,
+                map_from_name,
+                origin_point,
+                base_speed,
+                start_or_end_is_bank,
+            );
+            if best_candidate
+                .as_ref()
+                .is_none_or(|(best_cost, _)| walk_cost < *best_cost)
+            {
+                best_candidate = Some((walk_cost, simplified));
+            }
+        }
 
-        // Check if town warping directly from start_node yields a faster path
+        // Compare town warping directly from the caller's start coordinates against the simplified walk
         if !avoid_town
             && let Some(town_spawn) = self.map_by_id(start_map_id).and_then(|m| m.town_spawn)
-            && town_spawn != start_node
         {
-            let walk_cost = best_result
+            let cur_best_cost = best_candidate
                 .as_ref()
                 .map(|(cost, _)| *cost)
                 .unwrap_or(f32::MAX);
 
-            if TOWN_WARP_COST < walk_cost
-                && let Some((from_town_cost, mut town_path)) = astar(
-                    &search_graph,
-                    town_spawn,
-                    |node| node == end_node,
-                    edge_cost_fn,
-                    heuristic_fn,
-                )
-                && TOWN_WARP_COST + from_town_cost < walk_cost
-            {
-                let mut full_path = vec![start_node];
-                full_path.append(&mut town_path);
-                best_result = Some((TOWN_WARP_COST + from_town_cost, full_path));
-                town_warp_first = true;
+            if TOWN_WARP_COST < cur_best_cost {
+                let town_nodes_opt = if town_spawn == start_node {
+                    walk_search.map(|(_, nodes)| nodes)
+                } else {
+                    astar(
+                        &search_graph,
+                        town_spawn,
+                        |node| node == end_node,
+                        edge_cost_fn,
+                        heuristic_fn,
+                    )
+                    .map(|(_, nodes)| nodes)
+                };
+
+                if let Some(town_nodes) = town_nodes_opt {
+                    let built = build_path(
+                        self,
+                        &town_nodes,
+                        map_to_name,
+                        x_to,
+                        y_to,
+                        base_speed,
+                        start_or_end_is_bank,
+                        true,
+                        avoid_town,
+                    );
+                    let simplified = simplify_path(self, &built, map_from_name, origin_point);
+                    let town_cost = path_travel_cost(
+                        self,
+                        &simplified,
+                        map_from_name,
+                        origin_point,
+                        base_speed,
+                        start_or_end_is_bank,
+                    );
+                    if town_cost < cur_best_cost {
+                        best_candidate = Some((town_cost, simplified));
+                    }
+                }
             }
         }
 
-        best_result.map(|(_cost, path)| {
-            simplify_path(
-                self,
-                &build_path(
-                    self,
-                    &path,
-                    map_to_name,
-                    x_to,
-                    y_to,
-                    base_speed,
-                    start_or_end_is_bank,
-                    town_warp_first,
-                    avoid_town,
-                ),
-            )
-        })
+        best_candidate.map(|(_, path)| path)
     }
 }
 
-pub(crate) fn simplify_path(state: &PathfinderState, path: &[PathNode]) -> Vec<PathNode> {
+pub(crate) fn path_travel_cost(
+    state: &PathfinderState,
+    path: &[PathNode],
+    origin_map: &str,
+    origin_point: Point2<f32>,
+    base_speed: f32,
+    start_or_end_is_bank: bool,
+) -> f32 {
+    let mut total = 0.0_f32;
+    let mut cur_map = origin_map;
+    let mut cur_x = origin_point.x;
+    let mut cur_y = origin_point.y;
+
+    for node in path {
+        let step_cost = match node.method {
+            "move" => {
+                let dx = (node.x as f64) - (cur_x as f64);
+                let dy = (node.y as f64) - (cur_y as f64);
+                ((dx * dx + dy * dy).sqrt() as f32) / base_speed
+            }
+            "town" => TOWN_WARP_COST,
+            "transport" => 3.2,
+            "door" => {
+                let mut cost = 0.812;
+                if !start_or_end_is_bank {
+                    let source_is_bank = state
+                        .map_indices
+                        .get(cur_map)
+                        .is_some_and(|&id| state.map_is_bank(id));
+                    let target_is_bank = state
+                        .map_indices
+                        .get(node.map.as_str())
+                        .is_some_and(|&id| state.map_is_bank(id));
+                    if !source_is_bank && target_is_bank {
+                        cost += BANK_PENALTY;
+                    }
+                }
+                cost
+            }
+            "enter" | "leave" => 0.812,
+            _ => 0.0,
+        };
+        total += step_cost;
+        cur_map = node.map.as_str();
+        cur_x = node.x;
+        cur_y = node.y;
+    }
+
+    total
+}
+
+pub(crate) fn simplify_path(
+    state: &PathfinderState,
+    path: &[PathNode],
+    origin_map: &str,
+    origin_point: Point2<f32>,
+) -> Vec<PathNode> {
     if path.is_empty() {
         return vec![];
     }
 
-    let mut simplified = vec![path[0].clone()];
+    let mut lead_moves = 0;
+    while lead_moves < path.len()
+        && path[lead_moves].method == "move"
+        && path[lead_moves].map == origin_map
+    {
+        lead_moves += 1;
+    }
 
-    let mut i = 0;
+    let start_index = if lead_moves == 0 {
+        0
+    } else if path
+        .get(lead_moves)
+        .is_some_and(|n| n.method == "town" || n.method == "leave")
+    {
+        // Skip walking on the starting map right before a town warp or map leave
+        lead_moves
+    } else {
+        let mut furthest_from_origin = 0;
+        if lead_moves > 1
+            && let Some(grid) = state.grid_by_name(origin_map)
+        {
+            let from_x = origin_point.x as i32;
+            let from_y = origin_point.y as i32;
+            for j in (1..lead_moves).rev() {
+                let to_node = &path[j];
+                if state.can_walk_path_on_grid(
+                    grid,
+                    origin_map,
+                    from_x,
+                    from_y,
+                    to_node.x as i32,
+                    to_node.y as i32,
+                ) {
+                    furthest_from_origin = j;
+                    break;
+                }
+            }
+        }
+
+        let first = &path[furthest_from_origin];
+        if furthest_from_origin + 1 < path.len()
+            && first.x == origin_point.x
+            && first.y == origin_point.y
+            && first.map == origin_map
+        {
+            // Omit a zero-distance move at the start when another step follows
+            furthest_from_origin + 1
+        } else {
+            furthest_from_origin
+        }
+    };
+
+    let mut simplified = vec![path[start_index].clone()];
+
+    let mut i = start_index;
     while i < path.len() - 1 {
         // Find the furthest node we can walk to directly from simplified's last node
         let from_node = simplified.last().unwrap();
@@ -572,38 +724,34 @@ pub(crate) fn build_path(
             let node = &graph[idx];
 
             // Get the method from the edge leading TO this node
-            let edge = if i > 0 {
-                if i == 1 && town_warp_first {
-                    Some(&Edge::Town)
-                } else {
-                    graph
-                        .edges_connecting(path[i - 1], idx)
-                        .filter(|e| !avoid_town || !matches!(e.weight(), Edge::Town))
-                        .min_by(|e1, e2| {
-                            let c1 = get_edge_cost(
-                                e1.weight(),
-                                e1.source(),
-                                e1.target(),
-                                graph,
-                                base_speed,
-                                start_or_end_is_bank,
-                                &state.maps,
-                            );
-                            let c2 = get_edge_cost(
-                                e2.weight(),
-                                e2.source(),
-                                e2.target(),
-                                graph,
-                                base_speed,
-                                start_or_end_is_bank,
-                                &state.maps,
-                            );
-                            c1.partial_cmp(&c2).unwrap_or(std::cmp::Ordering::Equal)
-                        })
-                        .map(|e| e.weight())
-                }
+            let edge = if i == 0 {
+                town_warp_first.then_some(&Edge::Town)
             } else {
-                None
+                graph
+                    .edges_connecting(path[i - 1], idx)
+                    .filter(|e| !avoid_town || !matches!(e.weight(), Edge::Town))
+                    .min_by(|e1, e2| {
+                        let c1 = get_edge_cost(
+                            e1.weight(),
+                            e1.source(),
+                            e1.target(),
+                            graph,
+                            base_speed,
+                            start_or_end_is_bank,
+                            &state.maps,
+                        );
+                        let c2 = get_edge_cost(
+                            e2.weight(),
+                            e2.source(),
+                            e2.target(),
+                            graph,
+                            base_speed,
+                            start_or_end_is_bank,
+                            &state.maps,
+                        );
+                        c1.partial_cmp(&c2).unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|e| e.weight())
             };
 
             PathNode {

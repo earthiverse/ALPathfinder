@@ -1,5 +1,5 @@
 use alpathfinder::g::{GData, GGeometry, GMap};
-use alpathfinder::{PathOptions, Pathfinder};
+use alpathfinder::{PathNode, PathOptions, Pathfinder};
 
 #[test]
 fn test_town_warp_vs_walking() {
@@ -131,4 +131,161 @@ fn test_invalid_speed_falls_back_to_default() {
                 .all(|node| node.x.is_finite() && node.y.is_finite())
         );
     }
+}
+
+#[test]
+fn test_town_warp_skips_nearest_vertex_walk() {
+    let mut g = GData::default();
+    let map = GMap {
+        spawns: vec![[0.0, 0.0], [1000.0, 1000.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("town_map".to_string(), map);
+    g.geometry.insert(
+        "town_map".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[2000, -2000, 2000]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "town_map").expect("prepare town_map");
+
+    // Starting off-vertex at (850, 850) must warp immediately instead of walking to (1000, 1000) first
+    let opts = PathOptions {
+        speed: Some(80.0),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("town_map", 850.0, 850.0, "town_map", 5.0, 0.0, Some(&opts))
+        .expect("Expected town warp path");
+    assert_eq!(
+        path,
+        vec![
+            PathNode {
+                map: "town_map".to_string(),
+                x: 0.0,
+                y: 0.0,
+                method: "town",
+                spawn: None,
+                key: None,
+            },
+            PathNode {
+                map: "town_map".to_string(),
+                x: 5.0,
+                y: 0.0,
+                method: "move",
+                spawn: None,
+                key: None,
+            },
+        ]
+    );
+
+    let within_opts = PathOptions {
+        speed: Some(80.0),
+        get_within: Some(20.0),
+        ..Default::default()
+    };
+    let within_path = pf
+        .get_path_nodes(
+            "town_map",
+            850.0,
+            850.0,
+            "town_map",
+            5.0,
+            0.0,
+            Some(&within_opts),
+        )
+        .expect("Expected town warp within path");
+    assert_eq!(within_path.len(), 1);
+    assert_eq!(within_path[0].method, "town");
+    assert_eq!((within_path[0].x, within_path[0].y), (0.0, 0.0));
+}
+
+#[test]
+fn test_single_spawn_map_warps_from_offset() {
+    let mut g = GData::default();
+    // Only one spawn exists at (0, 0), so (600, 600) resolves start_node to town_spawn itself
+    let map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("town_map".to_string(), map);
+    g.geometry.insert(
+        "town_map".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[-2000, -2000, 2000], [2000, -2000, 2000]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "town_map").expect("prepare town_map");
+
+    let opts = PathOptions {
+        speed: Some(50.0),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("town_map", 600.0, 600.0, "town_map", 5.0, 0.0, Some(&opts))
+        .expect("Expected town warp path on single-spawn map");
+    assert_eq!(path[0].method, "town");
+
+    let within_opts = PathOptions {
+        speed: Some(50.0),
+        get_within: Some(20.0),
+        ..Default::default()
+    };
+    let within_path = pf
+        .get_path_nodes(
+            "town_map",
+            600.0,
+            600.0,
+            "town_map",
+            5.0,
+            0.0,
+            Some(&within_opts),
+        )
+        .expect("Expected town warp within path on single-spawn map");
+    assert_eq!(within_path[0].method, "town");
+}
+
+#[test]
+fn test_off_vertex_walk_beats_town_warp() {
+    let mut g = GData::default();
+    // Spawn 0 (town) is at the goal (100, -20); spawn 1 sits 35px behind the player at (-35, 0)
+    let map = GMap {
+        spawns: vec![[100.0, -20.0], [-35.0, 0.0], [-35.0, -120.0], [120.0, 60.0]]
+            .into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), map);
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[50, -100, 0]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "main").expect("prepare main");
+
+    // Direct walk around the wall top (~109.4px = 3.53s at speed 31) beats town warp (3.812s),
+    // whereas backtracking through (-35, 0) would take >4.6s and wrongly trigger town warp
+    let opts = PathOptions {
+        speed: Some(31.0),
+        avoid_town: Some(false),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("main", 0.0, 0.0, "main", 100.0, -20.0, Some(&opts))
+        .expect("Expected direct corner walk without town warp");
+    assert!(path.iter().all(|n| n.method == "move"));
+    assert!(path[0].x > 0.0);
+    assert_eq!(
+        (path.last().unwrap().x, path.last().unwrap().y),
+        (100.0, -20.0)
+    );
 }

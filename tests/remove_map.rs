@@ -408,3 +408,108 @@ fn test_clear_resets_cached_transporter_places() {
         None
     );
 }
+
+#[test]
+fn test_zone_leave_skips_walk_to_spawn() {
+    let mut g = GData::default();
+
+    let main_map = GMap {
+        spawns: vec![[10.0, 20.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[-500, -500, 500], [500, -500, 500]]),
+            ..Default::default()
+        },
+    );
+
+    let zone_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("zone_cave_1".to_string(), zone_map);
+    g.geometry.insert(
+        "zone_cave_1".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[-500, -500, 500], [500, -500, 500]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    // Leaving zone_cave_1 from an off-vertex point must not walk to (0, 0) first
+    let leave_path = pf
+        .get_path_nodes("zone_cave_1", 200.0, 150.0, "main", 10.0, 20.0, None)
+        .expect("Expected zone leave path");
+    assert_eq!(leave_path.len(), 1);
+    assert_eq!(leave_path[0].method, "leave");
+    assert_eq!(leave_path[0].map, "main");
+}
+
+#[test]
+fn test_door_start_omits_zero_length_move() {
+    let mut g = GData::default();
+
+    let main_map = GMap {
+        spawns: vec![[10.0, 20.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 10.0,
+            y: 20.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "cave".to_string(),
+            spawn_to: 0,
+            spawn_from: 0,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[-500, -500, 500], [500, -500, 500]]),
+            ..Default::default()
+        },
+    );
+
+    let cave_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("cave".to_string(), cave_map);
+    g.geometry.insert(
+        "cave".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[100, -100, 100]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    // Starting right on a door vertex skips the zero-distance move on main
+    let on_door_path = pf
+        .get_path_nodes("main", 10.0, 20.0, "cave", 0.0, 0.0, None)
+        .expect("Expected direct door transition");
+    assert_eq!(on_door_path.len(), 1);
+    assert_eq!(on_door_path[0].method, "door");
+    assert_eq!(on_door_path[0].map, "cave");
+
+    // Starting away from the door still walks into door range before entering
+    let walk_to_door_path = pf
+        .get_path_nodes("main", 200.0, 20.0, "cave", 0.0, 0.0, None)
+        .expect("Expected walk then door transition");
+    assert_eq!(walk_to_door_path.len(), 2);
+    assert_eq!(walk_to_door_path[0].map, "main");
+    assert_eq!(walk_to_door_path[0].method, "move");
+    assert_eq!(walk_to_door_path[1].map, "cave");
+    assert_eq!(walk_to_door_path[1].method, "door");
+}
