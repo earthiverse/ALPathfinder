@@ -813,3 +813,43 @@ fn test_avoid_town_with_get_within() {
     assert!(dist(last.x, last.y, 50.0, 0.0) <= 15.0 + 1e-4);
     assert!(pf.is_walkable("town_map", last.x, last.y));
 }
+
+#[test]
+fn test_off_vertex_start_picks_shorter_within_detour() {
+    let mut g = GData::default();
+    // Spawn (-5, 28) is closest to (0, 0), while the shorter detour around x = 50 goes below y = -23
+    let map_data = GMap {
+        spawns: vec![
+            [110.0, 15.0],
+            [-5.0, 28.0],
+            [-100.0, -100.0],
+            [200.0, -100.0],
+            [200.0, 200.0],
+            [-100.0, 200.0],
+        ]
+        .into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), map_data);
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[50, -20, 50]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "main").expect("prepare main");
+
+    let opts = PathOptions {
+        get_within: Some(10.0),
+        avoid_town: Some(true),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("main", 0.0, 0.0, "main", 110.0, 15.0, Some(&opts))
+        .expect("Expected within path around wall");
+    assert!(path[0].y < 0.0);
+    assert!(path_walk_length(&path, (0.0, 0.0)) < 130.0);
+}

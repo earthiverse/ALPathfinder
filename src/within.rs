@@ -1,16 +1,15 @@
 use petgraph::graph::NodeIndex;
-use petgraph::visit::EdgeRef;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::handles::{FixedFaceHandle, InnerTag};
 use spade::{Point2, PositionInTriangulation, Triangulation};
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::PathNode;
 use crate::pathfinding::{
-    HeuristicTarget, TOWN_WARP_COST, build_path, get_edge_cost, path_travel_cost, simplify_path,
+    HeuristicTarget, TOWN_WARP_COST, build_path, path_travel_cost, simplify_path,
 };
-use crate::state::{Cdt, Edge, PathfinderState};
+use crate::state::{Cdt, PathfinderState};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
 
 #[inline]
@@ -329,153 +328,7 @@ fn collect_walkable_faces_in_disk(
     walkable
 }
 
-// Multi-goal A* with virtual goal
-
-#[derive(Copy, Clone, Debug)]
-struct QueueState {
-    f_score: f32,
-    g_score: f32,
-    node: Option<NodeIndex>,
-}
-
-impl PartialEq for QueueState {
-    fn eq(&self, other: &Self) -> bool {
-        self.f_score.to_bits() == other.f_score.to_bits() && self.node == other.node
-    }
-}
-
-impl Eq for QueueState {}
-
-impl Ord for QueueState {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .f_score
-            .total_cmp(&self.f_score)
-            .then_with(|| other.g_score.total_cmp(&self.g_score))
-    }
-}
-
-impl PartialOrd for QueueState {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 impl PathfinderState {
-    #[allow(clippy::too_many_arguments)]
-    fn astar_within(
-        &self,
-        start: NodeIndex,
-        end_map_id: usize,
-        target: Point2<f32>,
-        radius: f32,
-        base_speed: f32,
-        start_or_end_is_bank: bool,
-        avoided_map_vec: &[bool],
-        avoid_town: bool,
-        terminal_goals: &FxHashMap<NodeIndex, (f32, Point2<f32>)>,
-    ) -> Option<(f32, Vec<NodeIndex>, Point2<f32>)> {
-        let graph = &self.graph;
-        let start_map_id = graph[start].map_id;
-        let heuristic_target = HeuristicTarget {
-            map_id: end_map_id,
-            point: target,
-            radius,
-            base_speed,
-            is_bank_endpoint: start_or_end_is_bank,
-            can_use_town: !avoid_town,
-            no_town_map_id: Some(start_map_id),
-        };
-        let heuristic_fn = |node_idx: NodeIndex| -> f32 {
-            let current = &graph[node_idx];
-            self.estimate_to_goal(current.map_id, current.point, &heuristic_target)
-        };
-
-        let mut open = BinaryHeap::new();
-        let mut g_scores: FxHashMap<Option<NodeIndex>, f32> = HashMap::with_hasher(FxBuildHasher);
-        let mut came_from: FxHashMap<Option<NodeIndex>, NodeIndex> =
-            HashMap::with_hasher(FxBuildHasher);
-
-        g_scores.insert(Some(start), 0.0);
-        open.push(QueueState {
-            f_score: heuristic_fn(start),
-            g_score: 0.0,
-            node: Some(start),
-        });
-
-        while let Some(QueueState { g_score, node, .. }) = open.pop() {
-            if g_scores.get(&node).is_some_and(|&best| g_score > best) {
-                continue;
-            }
-
-            let Some(u) = node else {
-                let mut path = Vec::new();
-                let mut cur = came_from[&None];
-                let (_, goal_point) = terminal_goals[&cur];
-                loop {
-                    path.push(cur);
-                    if cur == start {
-                        break;
-                    }
-                    cur = came_from[&Some(cur)];
-                }
-                path.reverse();
-                return Some((g_score, path, goal_point));
-            };
-
-            if let Some(&(term_cost, _)) = terminal_goals.get(&u) {
-                let total_cost = g_score + term_cost;
-                if g_scores.get(&None).is_none_or(|&best| total_cost < best) {
-                    g_scores.insert(None, total_cost);
-                    came_from.insert(None, u);
-                    open.push(QueueState {
-                        f_score: total_cost,
-                        g_score: total_cost,
-                        node: None,
-                    });
-                }
-            }
-
-            for edge in graph.edges(u) {
-                if matches!(edge.weight(), Edge::Town)
-                    && (avoid_town || graph[u].map_id == start_map_id)
-                {
-                    continue;
-                }
-                let v = edge.target();
-                if avoided_map_vec
-                    .get(graph[v].map_id)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-
-                let edge_cost = get_edge_cost(
-                    edge.weight(),
-                    edge.source(),
-                    edge.target(),
-                    graph,
-                    base_speed,
-                    start_or_end_is_bank,
-                    &self.maps,
-                );
-                let next_g = g_score + edge_cost;
-                if g_scores.get(&Some(v)).is_none_or(|&best| next_g < best) {
-                    g_scores.insert(Some(v), next_g);
-                    came_from.insert(Some(v), u);
-                    open.push(QueueState {
-                        f_score: next_g + heuristic_fn(v),
-                        g_score: next_g,
-                        node: Some(v),
-                    });
-                }
-            }
-        }
-
-        None
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_path_within(
         &self,
@@ -629,12 +482,26 @@ impl PathfinderState {
         }
 
         // Graph search and town-warp comparison
-        let Some(start_node) = self.find_closest_node(map_from_name, x_from, y_from) else {
+        let start_anchors = self.find_walkable_anchors(map_from_name, x_from, y_from);
+        if start_anchors.is_empty() {
             return direct_best.map(|(_, pt)| vec![move_node(map_to_name, pt)]);
-        };
+        }
 
+        let walk_starts: Vec<(NodeIndex, f32)> = start_anchors
+            .into_iter()
+            .map(|(idx, dist)| (idx, dist / base_speed))
+            .collect();
         let start_or_end_is_bank = self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
         let avoided_map_vec = self.build_avoided_map_vec(avoid_maps);
+        let heuristic_target = HeuristicTarget {
+            map_id: end_map_id,
+            point: target,
+            radius,
+            base_speed,
+            is_bank_endpoint: start_or_end_is_bank,
+            can_use_town: !avoid_town,
+            no_town_map_id: Some(start_map_id),
+        };
 
         let finalize_candidate = |nodes: &[NodeIndex],
                                   goal_point: Point2<f32>,
@@ -674,15 +541,10 @@ impl PathfinderState {
         let mut best_candidate: Option<(f32, Vec<PathNode>)> =
             direct_best.map(|(cost, pt)| (cost, vec![move_node(map_to_name, pt)]));
 
-        let walk_search = self.astar_within(
-            start_node,
-            end_map_id,
-            target,
-            radius,
-            base_speed,
-            start_or_end_is_bank,
+        let walk_search = self.astar_multi(
+            &walk_starts,
+            &heuristic_target,
             &avoided_map_vec,
-            avoid_town,
             &terminal_goals,
         );
         if let Some((_raw_cost, ref walk_nodes, goal_point)) = walk_search {
@@ -700,18 +562,13 @@ impl PathfinderState {
         {
             let cur_cost = best_candidate.as_ref().map(|(c, _)| *c).unwrap_or(f32::MAX);
             if TOWN_WARP_COST < cur_cost {
-                let town_search = if town_spawn == start_node {
+                let town_search = if walk_starts.len() == 1 && walk_starts[0].0 == town_spawn {
                     walk_search
                 } else {
-                    self.astar_within(
-                        town_spawn,
-                        end_map_id,
-                        target,
-                        radius,
-                        base_speed,
-                        start_or_end_is_bank,
+                    self.astar_multi(
+                        &[(town_spawn, 0.0)],
+                        &heuristic_target,
                         &avoided_map_vec,
-                        avoid_town,
                         &terminal_goals,
                     )
                 };

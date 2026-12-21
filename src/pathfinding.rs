@@ -1,15 +1,46 @@
-use petgraph::algo::astar;
-use petgraph::stable_graph::{EdgeReference, NodeIndex, StableGraph};
-use petgraph::visit::{EdgeFiltered, EdgeRef};
-use rustc_hash::FxHashSet;
+use petgraph::stable_graph::{NodeIndex, StableGraph};
+use petgraph::visit::EdgeRef;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::handles::FixedVertexHandle;
 use spade::{FloatTriangulation, Point2, PositionInTriangulation, Triangulation};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 
-use crate::state::{BANK_PENALTY, Edge, MapData, Node, PathfinderState};
+use crate::state::{BANK_PENALTY, Edge, MapData, Node, PathfinderState, point_key};
 use crate::walkability::{is_walkable_face_handle, is_walkable_vertex_handle};
 use crate::{PathNode, PathOptions};
 
 pub(crate) const TOWN_WARP_COST: f32 = 3.812;
+
+#[derive(Copy, Clone, Debug)]
+struct QueueState {
+    f_score: f32,
+    g_score: f32,
+    node: Option<NodeIndex>,
+}
+
+impl PartialEq for QueueState {
+    fn eq(&self, other: &Self) -> bool {
+        self.f_score.to_bits() == other.f_score.to_bits() && self.node == other.node
+    }
+}
+
+impl Eq for QueueState {}
+
+impl Ord for QueueState {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .f_score
+            .total_cmp(&self.f_score)
+            .then_with(|| other.g_score.total_cmp(&self.g_score))
+    }
+}
+
+impl PartialOrd for QueueState {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct HeuristicTarget {
@@ -174,6 +205,266 @@ impl PathfinderState {
         }
 
         best.map(|(idx, _)| idx)
+    }
+
+    pub(crate) fn find_walkable_anchors(
+        &self,
+        map_name: &str,
+        x: f32,
+        y: f32,
+    ) -> Vec<(NodeIndex, f32)> {
+        if !x.is_finite() || !y.is_finite() {
+            return Vec::new();
+        }
+
+        let Some(&target_map_id) = self.map_indices.get(map_name) else {
+            return Vec::new();
+        };
+        let Some(map_data) = self.map_by_id(target_map_id) else {
+            return Vec::new();
+        };
+        let nodes_for_map = &map_data.nodes;
+        if nodes_for_map.is_empty() {
+            return Vec::new();
+        }
+        let grid = &map_data.grid;
+
+        let tx = x.trunc();
+        let ty = y.trunc();
+        let tx_i32 = tx as i32;
+        let ty_i32 = ty as i32;
+        let query_point = Point2::new(x, y);
+
+        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(Point2::new(tx, ty))
+        {
+            PositionInTriangulation::OnVertex(v) => {
+                if !is_walkable_vertex_handle(grid, v) {
+                    return Vec::new();
+                }
+                [Some(v), None, None]
+            }
+            PositionInTriangulation::OnEdge(edge) => {
+                if !grid
+                    .undirected_edge(edge.as_undirected())
+                    .data()
+                    .data()
+                    .reachable
+                {
+                    return Vec::new();
+                }
+                let e = grid.directed_edge(edge);
+                [Some(e.from().fix()), Some(e.to().fix()), None]
+            }
+            PositionInTriangulation::OnFace(face) => {
+                if !is_walkable_face_handle(grid, face) {
+                    return Vec::new();
+                }
+                let verts = grid.face(face).vertices();
+                [
+                    Some(verts[0].fix()),
+                    Some(verts[1].fix()),
+                    Some(verts[2].fix()),
+                ]
+            }
+            PositionInTriangulation::OutsideOfConvexHull(_)
+            | PositionInTriangulation::NoTriangulation => return Vec::new(),
+        };
+
+        let mut anchors: Vec<(NodeIndex, f32)> = Vec::with_capacity(4);
+        let mut min_d2 = f32::INFINITY;
+
+        let try_push = |anchors: &mut Vec<(NodeIndex, f32)>,
+                        min_d2: &mut f32,
+                        node_index: NodeIndex,
+                        pos: Point2<f32>| {
+            if anchors.iter().any(|&(idx, _)| idx == node_index) {
+                return;
+            }
+            if !self.can_walk_path_on_grid(
+                grid,
+                map_name,
+                pos.x.trunc() as i32,
+                pos.y.trunc() as i32,
+                tx_i32,
+                ty_i32,
+            ) {
+                return;
+            }
+            let dx_f64 = (pos.x as f64) - (x as f64);
+            let dy_f64 = (pos.y as f64) - (y as f64);
+            let dist = (dx_f64 * dx_f64 + dy_f64 * dy_f64).sqrt() as f32;
+            let dx = pos.x - x;
+            let dy = pos.y - y;
+            let d2 = dx * dx + dy * dy;
+            if d2 < *min_d2 {
+                *min_d2 = d2;
+            }
+            anchors.push((node_index, dist));
+        };
+
+        for v_handle in local_vertices.into_iter().flatten() {
+            let v = grid.vertex(v_handle);
+            let pos = v.position();
+            let node_index = v.data().node_index;
+            if pos.x == x
+                && pos.y == y
+                && self.can_walk_path_on_grid(
+                    grid,
+                    map_name,
+                    pos.x.trunc() as i32,
+                    pos.y.trunc() as i32,
+                    tx_i32,
+                    ty_i32,
+                )
+            {
+                return vec![(node_index, 0.0)];
+            }
+            try_push(&mut anchors, &mut min_d2, node_index, pos);
+        }
+
+        if min_d2.is_finite() && min_d2 > 0.0 {
+            let search_radius_sq = min_d2;
+            for v in grid.get_vertices_in_circle(query_point, search_radius_sq) {
+                try_push(&mut anchors, &mut min_d2, v.data().node_index, v.position());
+            }
+        }
+
+        // Include walkable cheat-path endpoints on this map since they are not stored in the CDT
+        let has_map_cheats = self.cheat_paths.iter().any(|cp| cp.map == map_name);
+        if has_map_cheats {
+            for &idx in nodes_for_map {
+                let pos = self.graph[idx].point;
+                let key = point_key(pos);
+                let is_cheat_endpoint = self.cheat_paths.iter().any(|cp| {
+                    cp.map == map_name
+                        && (point_key(Point2::new(cp.x1, cp.y1)) == key
+                            || point_key(Point2::new(cp.x2, cp.y2)) == key)
+                });
+                if is_cheat_endpoint {
+                    try_push(&mut anchors, &mut min_d2, idx, pos);
+                }
+            }
+        }
+
+        if anchors.is_empty()
+            && let Some(idx) = self.find_closest_node(map_name, x, y)
+        {
+            let pos = self.graph[idx].point;
+            let dx = (pos.x as f64) - (x as f64);
+            let dy = (pos.y as f64) - (y as f64);
+            let dist = (dx * dx + dy * dy).sqrt() as f32;
+            anchors.push((idx, dist));
+        }
+
+        anchors
+    }
+
+    pub(crate) fn astar_multi(
+        &self,
+        starts: &[(NodeIndex, f32)],
+        heuristic_target: &HeuristicTarget,
+        avoided_map_vec: &[bool],
+        terminal_goals: &FxHashMap<NodeIndex, (f32, Point2<f32>)>,
+    ) -> Option<(f32, Vec<NodeIndex>, Point2<f32>)> {
+        if starts.is_empty() || terminal_goals.is_empty() {
+            return None;
+        }
+
+        let graph = &self.graph;
+        let heuristic_fn = |node_idx: NodeIndex| -> f32 {
+            let current = &graph[node_idx];
+            self.estimate_to_goal(current.map_id, current.point, heuristic_target)
+        };
+
+        let mut open = BinaryHeap::new();
+        let mut g_scores: FxHashMap<Option<NodeIndex>, f32> = HashMap::with_hasher(FxBuildHasher);
+        let mut came_from: FxHashMap<Option<NodeIndex>, NodeIndex> =
+            HashMap::with_hasher(FxBuildHasher);
+
+        for &(start_idx, initial_g) in starts {
+            if g_scores
+                .get(&Some(start_idx))
+                .is_none_or(|&best| initial_g < best)
+            {
+                g_scores.insert(Some(start_idx), initial_g);
+                open.push(QueueState {
+                    f_score: initial_g + heuristic_fn(start_idx),
+                    g_score: initial_g,
+                    node: Some(start_idx),
+                });
+            }
+        }
+
+        while let Some(QueueState { g_score, node, .. }) = open.pop() {
+            if g_scores.get(&node).is_some_and(|&best| g_score > best) {
+                continue;
+            }
+
+            let Some(u) = node else {
+                let mut path = Vec::new();
+                let mut cur = came_from[&None];
+                let (_, goal_point) = terminal_goals[&cur];
+                path.push(cur);
+                while let Some(&prev) = came_from.get(&Some(cur)) {
+                    cur = prev;
+                    path.push(cur);
+                }
+                path.reverse();
+                return Some((g_score, path, goal_point));
+            };
+
+            if let Some(&(term_cost, _)) = terminal_goals.get(&u) {
+                let total_cost = g_score + term_cost;
+                if g_scores.get(&None).is_none_or(|&best| total_cost < best) {
+                    g_scores.insert(None, total_cost);
+                    came_from.insert(None, u);
+                    open.push(QueueState {
+                        f_score: total_cost,
+                        g_score: total_cost,
+                        node: None,
+                    });
+                }
+            }
+
+            for edge in graph.edges(u) {
+                if matches!(edge.weight(), Edge::Town)
+                    && (!heuristic_target.can_use_town
+                        || heuristic_target.no_town_map_id == Some(graph[u].map_id))
+                {
+                    continue;
+                }
+                let v = edge.target();
+                if avoided_map_vec
+                    .get(graph[v].map_id)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+
+                let edge_cost = get_edge_cost(
+                    edge.weight(),
+                    edge.source(),
+                    edge.target(),
+                    graph,
+                    heuristic_target.base_speed,
+                    heuristic_target.is_bank_endpoint,
+                    &self.maps,
+                );
+                let next_g = g_score + edge_cost;
+                if g_scores.get(&Some(v)).is_none_or(|&best| next_g < best) {
+                    g_scores.insert(Some(v), next_g);
+                    came_from.insert(Some(v), u);
+                    open.push(QueueState {
+                        f_score: next_g + heuristic_fn(v),
+                        g_score: next_g,
+                        node: Some(v),
+                    });
+                }
+            }
+        }
+
+        None
     }
 
     pub(crate) fn is_map_reachable(&self, start_map_id: usize, end_map_id: usize) -> bool {
@@ -393,10 +684,6 @@ impl PathfinderState {
             best_candidate = Some((direct_cost, direct_path));
         }
 
-        // Find closest existing nodes
-        let start_node = self.find_closest_node(map_from_name, x_from, y_from)?;
-        let end_node = self.find_closest_node(map_to_name, x_to, y_to)?;
-
         let start_map_id = *self.map_indices.get(map_from_name)?;
         let end_map_id = *self.map_indices.get(map_to_name)?;
 
@@ -404,58 +691,46 @@ impl PathfinderState {
             return None;
         }
 
+        let start_anchors = self.find_walkable_anchors(map_from_name, x_from, y_from);
+        if start_anchors.is_empty() {
+            return best_candidate.map(|(_, path)| path);
+        }
+        let end_anchors = self.find_walkable_anchors(map_to_name, x_to, y_to);
+        if end_anchors.is_empty() {
+            return best_candidate.map(|(_, path)| path);
+        }
+
+        let walk_starts: Vec<(NodeIndex, f32)> = start_anchors
+            .into_iter()
+            .map(|(idx, dist)| (idx, dist / base_speed))
+            .collect();
+        let goal_point = Point2::new(x_to, y_to);
+        let mut terminal_goals: FxHashMap<NodeIndex, (f32, Point2<f32>)> =
+            HashMap::with_hasher(FxBuildHasher);
+        for (idx, dist) in end_anchors {
+            terminal_goals.insert(idx, (dist / base_speed, goal_point));
+        }
+
         let start_or_end_is_bank = self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
-        let graph = &self.graph;
-
         let avoided_map_vec = self.build_avoided_map_vec(avoid_maps);
-
-        // Reject avoided maps and start-map town edges (handled directly by the town-warp candidate below)
-        let search_graph = EdgeFiltered::from_fn(graph, |edge| {
-            if matches!(edge.weight(), Edge::Town)
-                && (avoid_town || graph[edge.source()].map_id == start_map_id)
-            {
-                return false;
-            }
-            avoided_map_vec
-                .get(graph[edge.target()].map_id)
-                .is_none_or(|&avoided| !avoided)
-        });
-
-        let edge_cost_fn = |edge: EdgeReference<Edge>| {
-            get_edge_cost(
-                edge.weight(),
-                edge.source(),
-                edge.target(),
-                graph,
-                base_speed,
-                start_or_end_is_bank,
-                &self.maps,
-            )
-        };
-
         let heuristic_target = HeuristicTarget {
-            map_id: graph[end_node].map_id,
-            point: graph[end_node].point,
+            map_id: end_map_id,
+            point: goal_point,
             radius: 0.0,
             base_speed,
             is_bank_endpoint: start_or_end_is_bank,
             can_use_town: !avoid_town,
             no_town_map_id: Some(start_map_id),
         };
-        let heuristic_fn = |node: NodeIndex| {
-            let current = &graph[node];
-            self.estimate_to_goal(current.map_id, current.point, &heuristic_target)
-        };
 
-        // Build and score the simplified walk path from the caller's actual start coordinates
-        let walk_search = astar(
-            &search_graph,
-            start_node,
-            |node| node == end_node,
-            edge_cost_fn,
-            heuristic_fn,
+        // Build and score the simplified walk path across all visible start and target anchors
+        let walk_search = self.astar_multi(
+            &walk_starts,
+            &heuristic_target,
+            &avoided_map_vec,
+            &terminal_goals,
         );
-        if let Some((_raw_cost, ref walk_nodes)) = walk_search {
+        if let Some((_raw_cost, ref walk_nodes, _)) = walk_search {
             let built = build_path(
                 self,
                 walk_nodes,
@@ -494,17 +769,16 @@ impl PathfinderState {
                 .unwrap_or(f32::MAX);
 
             if TOWN_WARP_COST < cur_best_cost {
-                let town_nodes_opt = if town_spawn == start_node {
-                    walk_search.map(|(_, nodes)| nodes)
+                let town_nodes_opt = if walk_starts.len() == 1 && walk_starts[0].0 == town_spawn {
+                    walk_search.map(|(_, nodes, _)| nodes)
                 } else {
-                    astar(
-                        &search_graph,
-                        town_spawn,
-                        |node| node == end_node,
-                        edge_cost_fn,
-                        heuristic_fn,
+                    self.astar_multi(
+                        &[(town_spawn, 0.0)],
+                        &heuristic_target,
+                        &avoided_map_vec,
+                        &terminal_goals,
                     )
-                    .map(|(_, nodes)| nodes)
+                    .map(|(_, nodes, _)| nodes)
                 };
 
                 if let Some(town_nodes) = town_nodes_opt {
