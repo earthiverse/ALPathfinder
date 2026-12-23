@@ -523,36 +523,24 @@ fn find_closest_walkable_on_grid(
 
 pub(crate) fn is_cheat_segment_on_map(
     map_data: &MapData,
-    x1: i32,
-    y1: i32,
-    x2: i32,
-    y2: i32,
+    p1: Point2<f32>,
+    p2: Point2<f32>,
 ) -> bool {
-    for &[p1, p2] in &map_data.cheat_segments {
-        let cx1 = p1.x.trunc() as i32;
-        let cy1 = p1.y.trunc() as i32;
-        let cx2 = p2.x.trunc() as i32;
-        let cy2 = p2.y.trunc() as i32;
-
-        if (x1 == cx1 && y1 == cy1 && x2 == cx2 && y2 == cy2)
-            || (x1 == cx2 && y1 == cy2 && x2 == cx1 && y2 == cy1)
-        {
-            return true;
-        }
-    }
-    false
+    map_data
+        .cheat_segments
+        .iter()
+        .any(|&[cp1, cp2]| (p1 == cp1 && p2 == cp2) || (p1 == cp2 && p2 == cp1))
 }
 
-pub(crate) fn can_walk_on_map(map_data: &MapData, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
-    if is_cheat_segment_on_map(map_data, x1, y1, x2, y2) {
+pub(crate) fn can_walk_on_map(map_data: &MapData, p1: Point2<f32>, p2: Point2<f32>) -> bool {
+    if !p1.x.is_finite() || !p1.y.is_finite() || !p2.x.is_finite() || !p2.y.is_finite() {
+        return false;
+    }
+    if is_cheat_segment_on_map(map_data, p1, p2) {
         return true;
     }
 
-    can_walk_segment_on_grid(
-        &map_data.grid,
-        Point2::new(x1 as f32, y1 as f32),
-        Point2::new(x2 as f32, y2 as f32),
-    )
+    can_walk_segment_on_grid(&map_data.grid, p1, p2)
 }
 
 impl PathfinderState {
@@ -587,12 +575,12 @@ impl PathfinderState {
         })
     }
 
-    pub(crate) fn can_walk_path(&self, map_name: &str, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
+    pub(crate) fn can_walk_path(&self, map_name: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
         let Some(map_data) = self.map_by_name(map_name) else {
             return false;
         };
 
-        can_walk_on_map(map_data, x1, y1, x2, y2)
+        can_walk_on_map(map_data, Point2::new(x1, y1), Point2::new(x2, y2))
     }
 
     pub(crate) fn get_safe_walk_node(
@@ -624,23 +612,17 @@ impl PathfinderState {
             });
         }
 
+        let p1 = Point2::new(x_from, y_from);
+        let p2 = Point2::new(x_to, y_to);
+
         // Check cheat paths, if it overlaps, consider it safe to walk (even though it's not)
-        if is_cheat_segment_on_map(
-            map_data,
-            x_from.trunc() as i32,
-            y_from.trunc() as i32,
-            x_to.trunc() as i32,
-            y_to.trunc() as i32,
-        ) {
+        if is_cheat_segment_on_map(map_data, p1, p2) {
             return Some(SafeWalkPoint {
                 map: map_name.to_string(),
                 x: x_to,
                 y: y_to,
             });
         }
-
-        let p1 = Point2::new(x_from, y_from);
-        let p2 = Point2::new(x_to, y_to);
 
         let dx = x_to - x_from;
         let dy = y_to - y_from;

@@ -20,7 +20,7 @@ fn test_add_cheat_path() {
 
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
-    assert!(!pf.can_walk_path("main", 0, 0, 100, 0));
+    assert!(!pf.can_walk_path("main", 0.0, 0.0, 100.0, 0.0));
     assert!(!pf.is_walkable("main", 50.0, 0.0));
 
     // 2. With cheat path
@@ -41,9 +41,10 @@ fn test_add_cheat_path() {
     pf.add_cheat_path("main", 0.0, 0.0, 100.0, 0.0);
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert!(pf.can_walk_path("main", 0, 0, 100, 0));
-    // Off by 1 pixel is NOT walkable
-    assert!(!pf.can_walk_path("main", 0, 1, 100, 1));
+    assert!(pf.can_walk_path("main", 0.0, 0.0, 100.0, 0.0));
+    // Off by 0.5 or 1 pixel is not matched to the exact cheat-path endpoints
+    assert!(!pf.can_walk_path("main", 0.5, 0.0, 100.5, 0.0));
+    assert!(!pf.can_walk_path("main", 0.0, 1.0, 100.0, 1.0));
 
     let path = pf.get_path_nodes("main", 0.0, 0.0, "main", 100.0, 0.0, None);
     assert!(path.is_some());
@@ -71,5 +72,5 @@ fn test_add_cheat_path() {
     pf.add_cheat_path("main", 0.0, 0.0, 50.0, 0.0);
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert!(!pf.can_walk_path("main", 0, 0, 50, 0));
+    assert!(!pf.can_walk_path("main", 0.0, 0.0, 50.0, 0.0));
 }

@@ -95,7 +95,7 @@ fn test_avoid_town_blocks_graph_town_edges() {
         .expect("Failed to prepare avoid_wall_map");
 
     assert!(
-        !pf.can_walk_path("avoid_wall_map", 1000, 1000, 5, 0),
+        !pf.can_walk_path("avoid_wall_map", 1000.0, 1000.0, 5.0, 0.0),
         "Direct path should be blocked by wall"
     );
 

@@ -56,7 +56,7 @@ fn test_blocks_path_into_wall_interior() {
     );
 
     assert!(!pf.is_walkable("main", 50.0, -70.0));
-    assert!(!pf.can_walk_path("main", 41, -32, 50, -70));
+    assert!(!pf.can_walk_path("main", 41.0, -32.0, 50.0, -70.0));
     assert_eq!(pf.get_closest_node("main", 50.0, -70.0), None);
     assert_eq!(
         pf.get_path_nodes("main", 0.0, 0.0, "main", 50.0, -70.0, None),
@@ -100,8 +100,8 @@ fn test_allows_long_open_walk() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert!(pf.can_walk_path("main", -900, 0, 900, 0));
-    assert!(pf.can_walk_path("main", -400, -400, 400, 400));
+    assert!(pf.can_walk_path("main", -900.0, 0.0, 900.0, 0.0));
+    assert!(pf.can_walk_path("main", -400.0, -400.0, 400.0, 400.0));
 }
 
 #[test]
@@ -122,10 +122,10 @@ fn test_blocks_corner_to_corner_wall_cut() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert!(!pf.can_walk_path("main", 41, -103, 59, 108));
-    assert!(!pf.can_walk_path("main", 41, 108, 59, -103));
-    assert!(!pf.can_walk_path("main", 41, -103, 50, 108));
-    assert!(!pf.can_walk_path("main", 41, 0, 50, -103));
+    assert!(!pf.can_walk_path("main", 41.0, -103.0, 59.0, 108.0));
+    assert!(!pf.can_walk_path("main", 41.0, 108.0, 59.0, -103.0));
+    assert!(!pf.can_walk_path("main", 41.0, -103.0, 50.0, 108.0));
+    assert!(!pf.can_walk_path("main", 41.0, 0.0, 50.0, -103.0));
 }
 
 #[test]
@@ -146,10 +146,10 @@ fn test_allows_walk_to_wall_boundary() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert!(pf.can_walk_path("main", 0, 0, 41, 0));
-    assert!(pf.can_walk_path("main", 41, 0, 0, 0));
-    assert!(pf.can_walk_path("main", 100, 0, 59, 0));
-    assert!(pf.can_walk_path("main", 41, -50, 41, 50));
+    assert!(pf.can_walk_path("main", 0.0, 0.0, 41.0, 0.0));
+    assert!(pf.can_walk_path("main", 41.0, 0.0, 0.0, 0.0));
+    assert!(pf.can_walk_path("main", 100.0, 0.0, 59.0, 0.0));
+    assert!(pf.can_walk_path("main", 41.0, -50.0, 41.0, 50.0));
 
     let path = pf
         .get_path_nodes("main", 0.0, 0.0, "main", 41.0, 0.0, None)
@@ -158,8 +158,8 @@ fn test_allows_walk_to_wall_boundary() {
     assert_eq!((path[0].x, path[0].y), (41.0, 0.0));
     assert_eq!(path[0].method, "move");
 
-    assert!(!pf.can_walk_path("main", 0, 0, 42, 0));
-    assert!(!pf.can_walk_path("main", 41, 0, 59, 0));
+    assert!(!pf.can_walk_path("main", 0.0, 0.0, 42.0, 0.0));
+    assert!(!pf.can_walk_path("main", 41.0, 0.0, 59.0, 0.0));
 }
 
 #[test]
@@ -181,9 +181,11 @@ fn test_allows_grazing_wall_corner() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert!(pf.can_walk_path("main", 0, -32, 100, -32));
-    assert!(pf.can_walk_path("main", 20, -53, 62, -11));
-    assert!(!pf.can_walk_path("main", 20, -55, 62, -13));
+    assert!(pf.can_walk_path("main", 0.0, -32.0, 100.0, -32.0));
+    assert!(pf.can_walk_path("main", 20.0, -53.0, 62.0, -11.0));
+    // Half-pixel shift clips the wall at (41, -32.5) instead of truncating to the corner
+    assert!(!pf.can_walk_path("main", 20.0, -53.5, 62.0, -11.5));
+    assert!(!pf.can_walk_path("main", 20.0, -55.0, 62.0, -13.0));
 }
 
 #[test]
@@ -199,9 +201,9 @@ fn test_blocks_walk_outside_convex_hull() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    assert!(pf.can_walk_path("main", 10, 10, 40, 40));
-    assert!(!pf.can_walk_path("main", 10, 10, 90, 90));
-    assert!(!pf.can_walk_path("main", -50, -50, 150, 150));
+    assert!(pf.can_walk_path("main", 10.0, 10.0, 40.0, 40.0));
+    assert!(!pf.can_walk_path("main", 10.0, 10.0, 90.0, 90.0));
+    assert!(!pf.can_walk_path("main", -50.0, -50.0, 150.0, 150.0));
 }
 
 #[test]
@@ -265,6 +267,10 @@ fn test_non_finite_coordinates_are_rejected() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert!(!pf.is_walkable("main", bad, 0.0));
         assert!(!pf.is_walkable("main", 0.0, bad));
+        assert!(!pf.can_walk_path("main", bad, 0.0, 10.0, 0.0));
+        assert!(!pf.can_walk_path("main", 0.0, bad, 10.0, 0.0));
+        assert!(!pf.can_walk_path("main", 0.0, 0.0, bad, 0.0));
+        assert!(!pf.can_walk_path("main", 0.0, 0.0, 10.0, bad));
 
         let avoid_town_opts = PathOptions {
             avoid_town: Some(true),

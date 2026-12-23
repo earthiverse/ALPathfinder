@@ -105,14 +105,10 @@ impl PathfinderState {
         }
         let grid = &map_data.grid;
 
-        let tx = x.trunc();
-        let ty = y.trunc();
-        let tx_i32 = tx as i32;
-        let ty_i32 = ty as i32;
+        let truncated_query = Point2::new(x.trunc(), y.trunc());
         let query_point = Point2::new(x, y);
 
-        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(Point2::new(tx, ty))
-        {
+        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(truncated_query) {
             PositionInTriangulation::OnVertex(v) => {
                 if !is_walkable_vertex_handle(grid, v) {
                     return None;
@@ -154,13 +150,7 @@ impl PathfinderState {
                 if best.is_some_and(|(_, best_d2)| dist_sq >= best_d2) {
                     return;
                 }
-                if can_walk_on_map(
-                    map_data,
-                    pos.x.trunc() as i32,
-                    pos.y.trunc() as i32,
-                    tx_i32,
-                    ty_i32,
-                ) {
+                if can_walk_on_map(map_data, pos, truncated_query) {
                     *best = Some((node_index, dist_sq));
                 }
             };
@@ -218,14 +208,10 @@ impl PathfinderState {
         }
         let grid = &map_data.grid;
 
-        let tx = x.trunc();
-        let ty = y.trunc();
-        let tx_i32 = tx as i32;
-        let ty_i32 = ty as i32;
+        let truncated_query = Point2::new(x.trunc(), y.trunc());
         let query_point = Point2::new(x, y);
 
-        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(Point2::new(tx, ty))
-        {
+        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(truncated_query) {
             PositionInTriangulation::OnVertex(v) => {
                 if !is_walkable_vertex_handle(grid, v) {
                     return Vec::new();
@@ -269,13 +255,7 @@ impl PathfinderState {
             if anchors.iter().any(|&(idx, _)| idx == node_index) {
                 return;
             }
-            if !can_walk_on_map(
-                map_data,
-                pos.x.trunc() as i32,
-                pos.y.trunc() as i32,
-                tx_i32,
-                ty_i32,
-            ) {
+            if !can_walk_on_map(map_data, pos, truncated_query) {
                 return;
             }
             let dist = dist_points_f32(pos, query_point);
@@ -292,16 +272,7 @@ impl PathfinderState {
             let v = grid.vertex(v_handle);
             let pos = v.position();
             let node_index = v.data().node_index;
-            if pos.x == x
-                && pos.y == y
-                && can_walk_on_map(
-                    map_data,
-                    pos.x.trunc() as i32,
-                    pos.y.trunc() as i32,
-                    tx_i32,
-                    ty_i32,
-                )
-            {
+            if pos == query_point && can_walk_on_map(map_data, pos, truncated_query) {
                 return vec![(node_index, 0.0)];
             }
             try_push(&mut anchors, &mut min_d2, node_index, pos);
@@ -629,13 +600,7 @@ impl PathfinderState {
         let mut best_candidate: Option<(f32, Vec<PathNode>)> = None;
 
         if map_from_name == map_to_name
-            && self.can_walk_path(
-                map_from_name,
-                x_from as i32,
-                y_from as i32,
-                x_to as i32,
-                y_to as i32,
-            )
+            && self.can_walk_path(map_from_name, x_from, y_from, x_to, y_to)
         {
             let direct_path = vec![PathNode {
                 map: map_to_name.to_string(),
@@ -863,11 +828,10 @@ pub(crate) fn simplify_path(
         if lead_moves > 1
             && let Some(map_data) = state.map_by_name(origin_map)
         {
-            let from_x = origin_point.x as i32;
-            let from_y = origin_point.y as i32;
             for j in (1..lead_moves).rev() {
                 let to_node = &path[j];
-                if can_walk_on_map(map_data, from_x, from_y, to_node.x as i32, to_node.y as i32) {
+                let to_point = Point2::new(to_node.x, to_node.y);
+                if can_walk_on_map(map_data, origin_point, to_point) {
                     furthest_from_origin = j;
                     break;
                 }
@@ -906,11 +870,11 @@ pub(crate) fn simplify_path(
         if walk_end > i + 1
             && let Some(map_data) = state.map_by_name(&from_node.map)
         {
-            let from_x = from_node.x as i32;
-            let from_y = from_node.y as i32;
+            let from_point = Point2::new(from_node.x, from_node.y);
             for j in (i + 2..=walk_end).rev() {
                 let to_node = &path[j];
-                if can_walk_on_map(map_data, from_x, from_y, to_node.x as i32, to_node.y as i32) {
+                let to_point = Point2::new(to_node.x, to_node.y);
+                if can_walk_on_map(map_data, from_point, to_point) {
                     furthest = j;
                     break;
                 }

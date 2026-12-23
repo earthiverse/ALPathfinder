@@ -256,8 +256,8 @@ fn test_isolated_pathfinder_instances() {
     );
 
     assert!(pf_a.get_closest_node("main", 5.0, 0.0).is_some());
-    assert!(pf_a.can_walk_path("main", 40, 0, 60, 0));
-    assert!(!pf_b.can_walk_path("main", 40, 0, 60, 0));
+    assert!(pf_a.can_walk_path("main", 40.0, 0.0, 60.0, 0.0));
+    assert!(!pf_b.can_walk_path("main", 40.0, 0.0, 60.0, 0.0));
 
     let safe = pf_b
         .get_safe_walk_node("main", 0.0, 0.0, 100.0, 0.0)
@@ -290,7 +290,7 @@ fn test_global_wrappers_lifecycle() {
 
     assert_eq!(prepare_map(&g, "main"), Some(()));
     assert!(is_walkable("main", 0.0, 0.0));
-    assert!(can_walk_path("main", 0, 0, 20, 0));
+    assert!(can_walk_path("main", 0.0, 0.0, 20.0, 0.0));
     assert!(get_closest_node("main", 5.0, 0.0).is_some());
     assert!(get_safe_walk_node("main", 0.0, 0.0, 20.0, 0.0).is_some());
     assert_eq!(

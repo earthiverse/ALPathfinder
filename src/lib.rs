@@ -202,7 +202,7 @@ impl Pathfinder {
         self.0.find_closest_walkable(map_name, x, y, max_distance)
     }
 
-    pub fn can_walk_path(&self, map_name: &str, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
+    pub fn can_walk_path(&self, map_name: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
         self.0.can_walk_path(map_name, x1, y1, x2, y2)
     }
 
@@ -379,7 +379,7 @@ pub fn is_walkable(map_name: &str, x: f32, y: f32) -> bool {
 }
 
 #[wasm_bindgen(js_name = canWalkPath, skip_typescript)]
-pub fn can_walk_path(map_name: &str, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
+pub fn can_walk_path(map_name: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
     read_state().can_walk_path(map_name, x1, y1, x2, y2)
 }
 

@@ -194,13 +194,7 @@ fn test_routes_around_baffle_wall() {
 
     let mut prev = (-100.0, 0.0);
     for node in &path {
-        assert!(pf.can_walk_path(
-            "main",
-            prev.0 as i32,
-            prev.1 as i32,
-            node.x as i32,
-            node.y as i32
-        ));
+        assert!(pf.can_walk_path("main", prev.0, prev.1, node.x, node.y));
         prev = (node.x, node.y);
     }
 
