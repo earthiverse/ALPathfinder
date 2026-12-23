@@ -7,6 +7,9 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::SafeWalkPoint;
+use crate::geometry::{
+    closest_point_on_triangle_f64, dist_sq_f64, dist_sq_point_to_segment_f64, point_to_f64,
+};
 use crate::state::{Cdt, PathfinderState};
 
 #[inline]
@@ -259,74 +262,6 @@ impl PartialOrd for FaceSearchEntry {
     }
 }
 
-#[inline]
-fn dist_sq_f64(a: (f64, f64), b: (f64, f64)) -> f64 {
-    let dx = b.0 - a.0;
-    let dy = b.1 - a.1;
-    dx * dx + dy * dy
-}
-
-#[inline]
-fn cross_f64(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
-    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
-}
-
-fn point_in_triangle_f64(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
-    let d1 = cross_f64(a, b, p);
-    let d2 = cross_f64(b, c, p);
-    let d3 = cross_f64(c, a, p);
-    let has_neg = d1 < -1e-9 || d2 < -1e-9 || d3 < -1e-9;
-    let has_pos = d1 > 1e-9 || d2 > 1e-9 || d3 > 1e-9;
-    !(has_neg && has_pos)
-}
-
-fn closest_point_on_segment_f64(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    // Handle vertical and horizontal segments directly to avoid floating-point drift along walls.
-    if a.0 == b.0 {
-        return (a.0, p.1.clamp(a.1.min(b.1), a.1.max(b.1)));
-    }
-    if a.1 == b.1 {
-        return (p.0.clamp(a.0.min(b.0), a.0.max(b.0)), a.1);
-    }
-
-    let abx = b.0 - a.0;
-    let aby = b.1 - a.1;
-    let len_sq = abx * abx + aby * aby;
-    if len_sq <= 1e-12 {
-        return a;
-    }
-    let t = (((p.0 - a.0) * abx + (p.1 - a.1) * aby) / len_sq).clamp(0.0, 1.0);
-    (a.0 + t * abx, a.1 + t * aby)
-}
-
-fn dist_sq_point_to_segment_f64(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
-    dist_sq_f64(p, closest_point_on_segment_f64(p, a, b))
-}
-
-fn closest_point_on_triangle_f64(
-    p: (f64, f64),
-    a: (f64, f64),
-    b: (f64, f64),
-    c: (f64, f64),
-) -> (f64, f64) {
-    if point_in_triangle_f64(p, a, b, c) {
-        return p;
-    }
-    let candidates = [
-        closest_point_on_segment_f64(p, a, b),
-        closest_point_on_segment_f64(p, b, c),
-        closest_point_on_segment_f64(p, c, a),
-    ];
-    candidates
-        .into_iter()
-        .min_by(|&q1, &q2| {
-            dist_sq_f64(p, q1)
-                .partial_cmp(&dist_sq_f64(p, q2))
-                .unwrap_or(Ordering::Equal)
-        })
-        .unwrap()
-}
-
 fn ensure_fully_walkable_in_face(
     grid: &Cdt,
     face: FixedFaceHandle<InnerTag>,
@@ -335,7 +270,7 @@ fn ensure_fully_walkable_in_face(
 ) -> Option<(Point2<f32>, f64)> {
     let direct = Point2::new(raw.0 as f32, raw.1 as f32);
     if is_fully_walkable_grid(grid, direct.x, direct.y) {
-        let d2 = dist_sq_f64(query, (direct.x as f64, direct.y as f64));
+        let d2 = dist_sq_f64(query, point_to_f64(direct));
         return Some((direct, d2));
     }
 
@@ -346,7 +281,7 @@ fn ensure_fully_walkable_in_face(
         if !candidate.x.is_finite() || !candidate.y.is_finite() {
             return;
         }
-        let d2 = dist_sq_f64(query, (candidate.x as f64, candidate.y as f64));
+        let d2 = dist_sq_f64(query, point_to_f64(candidate));
         if best.is_some_and(|(_, best_d2)| d2 >= best_d2) {
             return;
         }
@@ -372,8 +307,7 @@ fn ensure_fully_walkable_in_face(
         consider(Point2::new(cand_x as f32, cand_y as f32));
     }
 
-    let center_pt = grid.face(face).center();
-    let center = (center_pt.x as f64, center_pt.y as f64);
+    let center = point_to_f64(grid.face(face).center());
     let to_center_x = center.0 - raw.0;
     let to_center_y = center.1 - raw.1;
     let to_center_dist = (to_center_x * to_center_x + to_center_y * to_center_y).sqrt();
@@ -466,7 +400,7 @@ fn find_closest_walkable_on_grid(
         let mut best: Option<(Point2<f32>, f64)> = None;
         for v in grid.vertices() {
             let pos = v.position();
-            let d2 = dist_sq_f64(query, (pos.x as f64, pos.y as f64));
+            let d2 = dist_sq_f64(query, point_to_f64(pos));
             if d2 <= max_dist_sq
                 && best.is_none_or(|(_, best_d2)| d2 < best_d2)
                 && is_fully_walkable_grid(grid, pos.x, pos.y)
@@ -518,11 +452,7 @@ fn find_closest_walkable_on_grid(
             for edge in grid.convex_hull() {
                 let a = edge.from().position();
                 let b = edge.to().position();
-                let d2 = dist_sq_point_to_segment_f64(
-                    query,
-                    (a.x as f64, a.y as f64),
-                    (b.x as f64, b.y as f64),
-                );
+                let d2 = dist_sq_point_to_segment_f64(query, point_to_f64(a), point_to_f64(b));
                 let inner_face = edge
                     .face()
                     .as_inner()
@@ -557,9 +487,9 @@ fn find_closest_walkable_on_grid(
             let [p0, p1, p2] = grid.face(face).positions();
             let raw = closest_point_on_triangle_f64(
                 query,
-                (p0.x as f64, p0.y as f64),
-                (p1.x as f64, p1.y as f64),
-                (p2.x as f64, p2.y as f64),
+                point_to_f64(p0),
+                point_to_f64(p1),
+                point_to_f64(p2),
             );
             if let Some((pt, d2)) = ensure_fully_walkable_in_face(grid, face, query, raw)
                 && d2 <= best_dist_sq
@@ -576,11 +506,7 @@ fn find_closest_walkable_on_grid(
             };
             let a = edge.from().position();
             let b = edge.to().position();
-            let edge_d2 = dist_sq_point_to_segment_f64(
-                query,
-                (a.x as f64, a.y as f64),
-                (b.x as f64, b.y as f64),
-            );
+            let edge_d2 = dist_sq_point_to_segment_f64(query, point_to_f64(a), point_to_f64(b));
             let next_d2 = entry_dist_sq.max(edge_d2);
             push_face_candidate(
                 &mut heap,

@@ -7,6 +7,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 pub mod g;
 pub use crate::g::*;
 
+mod geometry;
 mod pathfinding;
 mod prepare;
 mod state;

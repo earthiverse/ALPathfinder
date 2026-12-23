@@ -2,160 +2,22 @@ use petgraph::graph::NodeIndex;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::handles::{FixedFaceHandle, InnerTag};
 use spade::{Point2, PositionInTriangulation, Triangulation};
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::PathNode;
+use crate::geometry::{
+    closest_point_on_segment_in_disk_f64, closest_point_on_triangle_f64, dist_f64,
+    dist_sq_point_to_segment_f64, is_point_in_triangle_f64, point_to_f64,
+    point_toward_target_within,
+};
 use crate::pathfinding::{
     HeuristicTarget, TOWN_WARP_COST, build_path, path_travel_cost, simplify_path,
 };
 use crate::state::{Cdt, PathfinderState};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
 
-#[inline]
-fn point_to_tuple(p: Point2<f32>) -> (f64, f64) {
-    (p.x as f64, p.y as f64)
-}
-
-#[inline]
-fn dist_sq_f64(a: (f64, f64), b: (f64, f64)) -> f64 {
-    let dx = b.0 - a.0;
-    let dy = b.1 - a.1;
-    dx * dx + dy * dy
-}
-
-#[inline]
-fn dist_f64(a: (f64, f64), b: (f64, f64)) -> f64 {
-    dist_sq_f64(a, b).sqrt()
-}
-
-#[inline]
-fn cross_f64(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
-    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
-}
-
-fn point_in_triangle_f64(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
-    let d1 = cross_f64(a, b, p);
-    let d2 = cross_f64(b, c, p);
-    let d3 = cross_f64(c, a, p);
-    let has_neg = d1 < -1e-9 || d2 < -1e-9 || d3 < -1e-9;
-    let has_pos = d1 > 1e-9 || d2 > 1e-9 || d3 > 1e-9;
-    !(has_neg && has_pos)
-}
-
-fn closest_point_on_segment_f64(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    let abx = b.0 - a.0;
-    let aby = b.1 - a.1;
-    let len_sq = abx * abx + aby * aby;
-    if len_sq <= 1e-12 {
-        return a;
-    }
-    let t = (((p.0 - a.0) * abx + (p.1 - a.1) * aby) / len_sq).clamp(0.0, 1.0);
-    (a.0 + t * abx, a.1 + t * aby)
-}
-
-fn dist_sq_point_to_segment_f64(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
-    dist_sq_f64(p, closest_point_on_segment_f64(p, a, b))
-}
-
-fn closest_point_on_triangle_f64(
-    p: (f64, f64),
-    a: (f64, f64),
-    b: (f64, f64),
-    c: (f64, f64),
-) -> (f64, f64) {
-    // Compute exact distance across all three edges instead of spade's FaceHandle::distance_2,
-    // which returns on the first right-side edge and can mismeasure skinny obtuse triangles.
-    if point_in_triangle_f64(p, a, b, c) {
-        return p;
-    }
-    let candidates = [
-        closest_point_on_segment_f64(p, a, b),
-        closest_point_on_segment_f64(p, b, c),
-        closest_point_on_segment_f64(p, c, a),
-    ];
-    candidates
-        .into_iter()
-        .min_by(|&q1, &q2| {
-            dist_sq_f64(p, q1)
-                .partial_cmp(&dist_sq_f64(p, q2))
-                .unwrap_or(Ordering::Equal)
-        })
-        .unwrap()
-}
-
-fn point_toward_target_within(from: Point2<f32>, target: Point2<f32>, radius: f32) -> Point2<f32> {
-    let fx = from.x as f64;
-    let fy = from.y as f64;
-    let tx = target.x as f64;
-    let ty = target.y as f64;
-    let r = radius as f64;
-    let dx = fx - tx;
-    let dy = fy - ty;
-    let dist = (dx * dx + dy * dy).sqrt();
-    if dist <= r || dist == 0.0 {
-        return from;
-    }
-    let inv = 1.0 / dist;
-    let ux = dx * inv;
-    let uy = dy * inv;
-    let mut q = Point2::new((tx + r * ux) as f32, (ty + r * uy) as f32);
-
-    // f64->f32 rounding can leave |q - target| slightly above radius.
-    let mut eps = 1e-6_f64;
-    while dist_f64(point_to_tuple(q), (tx, ty)) > r && eps < 1.0 {
-        let r_in = (r * (1.0 - eps)).max(0.0);
-        q = Point2::new((tx + r_in * ux) as f32, (ty + r_in * uy) as f32);
-        eps *= 4.0;
-    }
-    q
-}
-
-fn closest_point_on_segment_in_disk_f64(
-    from: (f64, f64),
-    a: (f64, f64),
-    b: (f64, f64),
-    target: (f64, f64),
-    radius: f64,
-) -> Option<(f64, f64, f64)> {
-    let dx = b.0 - a.0;
-    let dy = b.1 - a.1;
-    let fx = a.0 - target.0;
-    let fy = a.1 - target.1;
-    let c2 = dx * dx + dy * dy;
-    let c0 = fx * fx + fy * fy - radius * radius;
-
-    if c2 <= 1e-12 {
-        if c0 <= 1e-7 * radius.max(1.0) {
-            return Some((a.0, a.1, dist_sq_f64(a, from)));
-        }
-        return None;
-    }
-
-    let b_half = fx * dx + fy * dy;
-    let disc = b_half * b_half - c2 * c0;
-    if disc < -1e-7 * c2 {
-        return None;
-    }
-
-    let sqrt_disc = disc.max(0.0).sqrt();
-    let t0 = (-b_half - sqrt_disc) / c2;
-    let t1 = (-b_half + sqrt_disc) / c2;
-    let t_lo = t0.max(0.0);
-    let t_hi = t1.min(1.0);
-    if t_lo > t_hi + 1e-9 {
-        return None;
-    }
-    let t_hi = t_hi.max(t_lo);
-
-    let t_proj = ((from.0 - a.0) * dx + (from.1 - a.1) * dy) / c2;
-    let t_best = t_proj.clamp(t_lo, t_hi);
-    let q = (a.0 + t_best * dx, a.1 + t_best * dy);
-    Some((q.0, q.1, dist_sq_f64(q, from)))
-}
-
 fn is_valid_within_point(grid: &Cdt, q: Point2<f32>, target: (f64, f64), radius: f64) -> bool {
-    dist_f64(point_to_tuple(q), target) <= radius
+    dist_f64(point_to_f64(q), target) <= radius
         && is_walkable_grid(grid, q.x, q.y)
         && is_walkable_grid(grid, q.x.trunc(), q.y.trunc())
 }
@@ -174,13 +36,9 @@ fn ensure_walkable_in_disk(
     }
 
     let [p0, p1, p2] = grid.face(face).positions();
-    let anchor = closest_point_on_triangle_f64(
-        target,
-        point_to_tuple(p0),
-        point_to_tuple(p1),
-        point_to_tuple(p2),
-    );
-    let center = point_to_tuple(grid.face(face).center());
+    let anchor =
+        closest_point_on_triangle_f64(target, point_to_f64(p0), point_to_f64(p1), point_to_f64(p2));
+    let center = point_to_f64(grid.face(face).center());
 
     // Pull slightly toward the disk/triangle anchor or face interior if f32 rounding pushed q out.
     for toward in [anchor, center] {
@@ -206,26 +64,26 @@ fn closest_point_in_face_and_disk(
     radius: f32,
 ) -> Option<(Point2<f32>, f32)> {
     let [p0, p1, p2] = grid.face(face).positions();
-    let v0 = point_to_tuple(p0);
-    let v1 = point_to_tuple(p1);
-    let v2 = point_to_tuple(p2);
-    let from_t = point_to_tuple(from);
-    let target_t = point_to_tuple(target);
+    let v0 = point_to_f64(p0);
+    let v1 = point_to_f64(p1);
+    let v2 = point_to_f64(p2);
+    let from_t = point_to_f64(from);
+    let target_t = point_to_f64(target);
     let r = radius as f64;
 
-    if point_in_triangle_f64(from_t, v0, v1, v2)
+    if is_point_in_triangle_f64(from_t, v0, v1, v2)
         && dist_f64(from_t, target_t) <= r
         && let Some(q) = ensure_walkable_in_disk(grid, face, from_t.0, from_t.1, target_t, r)
     {
-        return Some((q, dist_f64(from_t, point_to_tuple(q)) as f32));
+        return Some((q, dist_f64(from_t, point_to_f64(q)) as f32));
     }
 
     let p_arc = point_toward_target_within(from, target, radius);
-    let p_arc_t = point_to_tuple(p_arc);
-    if point_in_triangle_f64(p_arc_t, v0, v1, v2)
+    let p_arc_t = point_to_f64(p_arc);
+    if is_point_in_triangle_f64(p_arc_t, v0, v1, v2)
         && let Some(q) = ensure_walkable_in_disk(grid, face, p_arc_t.0, p_arc_t.1, target_t, r)
     {
-        return Some((q, dist_f64(from_t, point_to_tuple(q)) as f32));
+        return Some((q, dist_f64(from_t, point_to_f64(q)) as f32));
     }
 
     let mut best_raw: Option<(f64, f64, f64)> = None;
@@ -239,7 +97,7 @@ fn closest_point_in_face_and_disk(
 
     let (qx, qy, _) = best_raw?;
     let q = ensure_walkable_in_disk(grid, face, qx, qy, target_t, r)?;
-    Some((q, dist_f64(from_t, point_to_tuple(q)) as f32))
+    Some((q, dist_f64(from_t, point_to_f64(q)) as f32))
 }
 
 // Local disk face search
@@ -253,7 +111,7 @@ fn collect_walkable_faces_in_disk(
         return Vec::new();
     }
 
-    let target_t = point_to_tuple(target);
+    let target_t = point_to_f64(target);
     let r_pad_sq = (radius as f64 + 1e-4).powi(2);
 
     let mut queue: VecDeque<FixedFaceHandle<InnerTag>> = VecDeque::new();
@@ -283,8 +141,8 @@ fn collect_walkable_faces_in_disk(
             for edge in grid.convex_hull() {
                 if dist_sq_point_to_segment_f64(
                     target_t,
-                    point_to_tuple(edge.from().position()),
-                    point_to_tuple(edge.to().position()),
+                    point_to_f64(edge.from().position()),
+                    point_to_f64(edge.to().position()),
                 ) <= r_pad_sq
                 {
                     push_face(
@@ -315,8 +173,8 @@ fn collect_walkable_faces_in_disk(
             }
             if dist_sq_point_to_segment_f64(
                 target_t,
-                point_to_tuple(edge.from().position()),
-                point_to_tuple(edge.to().position()),
+                point_to_f64(edge.from().position()),
+                point_to_f64(edge.to().position()),
             ) <= r_pad_sq
                 && visited.insert(neighbor)
             {
@@ -364,7 +222,7 @@ impl PathfinderState {
         let target = Point2::new(x_to, y_to);
 
         if start_map_id == end_map_id
-            && dist_f64(point_to_tuple(from), point_to_tuple(target)) <= radius as f64
+            && dist_f64(point_to_f64(from), point_to_f64(target)) <= radius as f64
         {
             return Some(vec![move_node(map_from_name, from)]);
         }
@@ -401,10 +259,10 @@ impl PathfinderState {
         }
 
         if end_grid.all_vertices_on_line() {
-            let target_t = point_to_tuple(target);
+            let target_t = point_to_f64(target);
             for v in end_grid.vertices() {
                 let pos = v.position();
-                if dist_f64(point_to_tuple(pos), target_t) <= radius as f64 {
+                if dist_f64(point_to_f64(pos), target_t) <= radius as f64 {
                     update_terminal(&mut terminal_goals, v.data().node_index, 0.0, pos);
                 }
             }
@@ -413,11 +271,11 @@ impl PathfinderState {
                     continue;
                 }
                 let [v0, v1] = edge.vertices();
-                let a = point_to_tuple(v0.position());
-                let b = point_to_tuple(v1.position());
+                let a = point_to_f64(v0.position());
+                let b = point_to_f64(v1.position());
                 for v in [v0, v1] {
                     if let Some((qx, qy, d2)) = closest_point_on_segment_in_disk_f64(
-                        point_to_tuple(v.position()),
+                        point_to_f64(v.position()),
                         a,
                         b,
                         target_t,
@@ -440,7 +298,7 @@ impl PathfinderState {
         if self.cheat_paths.iter().any(|cp| cp.map == map_to_name)
             && let Some(nodes_for_map) = self.map_by_id(end_map_id).map(|m| m.nodes.as_slice())
         {
-            let target_t = point_to_tuple(target);
+            let target_t = point_to_f64(target);
             for &idx in nodes_for_map {
                 let pos = self.graph[idx].point;
                 if is_valid_within_point(end_grid, pos, target_t, radius as f64) {
@@ -456,9 +314,8 @@ impl PathfinderState {
                 find_direct_within_point(start_grid, &walkable_faces, from, target, radius)
             {
                 let cost = d as f32 / base_speed;
-                let min_possible = (dist_f64(point_to_tuple(from), point_to_tuple(target))
-                    - radius as f64)
-                    .max(0.0);
+                let min_possible =
+                    (dist_f64(point_to_f64(from), point_to_f64(target)) - radius as f64).max(0.0);
                 // Only skip A* when the direct walk achieves the straight-line lower bound.
                 if (avoid_town || cost < TOWN_WARP_COST) && d <= min_possible + 1e-3 {
                     return Some(vec![move_node(map_to_name, pt)]);
@@ -466,8 +323,7 @@ impl PathfinderState {
                 direct_best = Some((cost, pt));
             } else if walkable_faces.is_empty() && is_walkable_grid(start_grid, from.x, from.y) {
                 for &(_, pt) in terminal_goals.values() {
-                    let cost =
-                        dist_f64(point_to_tuple(from), point_to_tuple(pt)) as f32 / base_speed;
+                    let cost = dist_f64(point_to_f64(from), point_to_f64(pt)) as f32 / base_speed;
                     if direct_best.is_none_or(|(best_cost, _)| cost < best_cost)
                         && can_walk_segment_on_grid(start_grid, from, pt)
                     {
@@ -608,14 +464,14 @@ fn find_direct_within_point(
         return None;
     }
 
-    let from_t = point_to_tuple(from);
-    let target_t = point_to_tuple(target);
+    let from_t = point_to_f64(from);
+    let target_t = point_to_f64(target);
     let p_arc = point_toward_target_within(from, target, radius);
-    if dist_f64(point_to_tuple(p_arc), target_t) <= radius as f64
+    if dist_f64(point_to_f64(p_arc), target_t) <= radius as f64
         && is_walkable_grid(grid, p_arc.x.trunc(), p_arc.y.trunc())
         && can_walk_segment_on_grid(grid, from, p_arc)
     {
-        return Some((dist_f64(from_t, point_to_tuple(p_arc)), p_arc));
+        return Some((dist_f64(from_t, point_to_f64(p_arc)), p_arc));
     }
 
     let mut best: Option<(f64, Point2<f32>)> = None;
@@ -646,7 +502,7 @@ fn refine_within_path(
     // Never shortcut before the final map transition or town warp.
     let stretch_start = path.iter().rposition(|n| n.method != "move").unwrap_or(0);
 
-    let target_t = point_to_tuple(target);
+    let target_t = point_to_f64(target);
     let r = radius as f64;
 
     for i in stretch_start..path.len() {
@@ -654,7 +510,7 @@ fn refine_within_path(
             continue;
         }
         let node_pt = Point2::new(path[i].x, path[i].y);
-        let node_t = point_to_tuple(node_pt);
+        let node_t = point_to_f64(node_pt);
 
         if dist_f64(node_t, target_t) <= r {
             path.truncate(i + 1);

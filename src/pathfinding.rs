@@ -6,6 +6,7 @@ use spade::{FloatTriangulation, Point2, PositionInTriangulation, Triangulation};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
+use crate::geometry::dist_points_f32;
 use crate::state::{BANK_PENALTY, Edge, MapData, Node, PathfinderState, point_key};
 use crate::walkability::{is_walkable_face_handle, is_walkable_vertex_handle};
 use crate::{PathNode, PathOptions};
@@ -290,9 +291,7 @@ impl PathfinderState {
             ) {
                 return;
             }
-            let dx_f64 = (pos.x as f64) - (x as f64);
-            let dy_f64 = (pos.y as f64) - (y as f64);
-            let dist = (dx_f64 * dx_f64 + dy_f64 * dy_f64).sqrt() as f32;
+            let dist = dist_points_f32(pos, query_point);
             let dx = pos.x - x;
             let dy = pos.y - y;
             let d2 = dx * dx + dy * dy;
@@ -350,9 +349,7 @@ impl PathfinderState {
             && let Some(idx) = self.find_closest_node(map_name, x, y)
         {
             let pos = self.graph[idx].point;
-            let dx = (pos.x as f64) - (x as f64);
-            let dy = (pos.y as f64) - (y as f64);
-            let dist = (dx * dx + dy * dy).sqrt() as f32;
+            let dist = dist_points_f32(pos, query_point);
             anchors.push((idx, dist));
         }
 
@@ -591,9 +588,7 @@ impl PathfinderState {
         }
 
         let walk_to_disk = |pt: Point2<f32>| -> f32 {
-            let dx = (target.point.x as f64) - (pt.x as f64);
-            let dy = (target.point.y as f64) - (pt.y as f64);
-            let dist = (dx * dx + dy * dy).sqrt() as f32;
+            let dist = dist_points_f32(pt, target.point);
             (dist - target.radius).max(0.0) / target.base_speed
         };
 
@@ -655,8 +650,7 @@ impl PathfinderState {
         }
 
         let origin_point = Point2::new(x_from, y_from);
-        let direct_dist =
-            (((x_to as f64) - (x_from as f64)).hypot((y_to as f64) - (y_from as f64))) as f32;
+        let direct_dist = dist_points_f32(origin_point, Point2::new(x_to, y_to));
         let direct_cost = direct_dist / base_speed;
         let mut best_candidate: Option<(f32, Vec<PathNode>)> = None;
 
@@ -829,9 +823,9 @@ pub(crate) fn path_travel_cost(
     for node in path {
         let step_cost = match node.method {
             "move" => {
-                let dx = (node.x as f64) - (cur_x as f64);
-                let dy = (node.y as f64) - (cur_y as f64);
-                ((dx * dx + dy * dy).sqrt() as f32) / base_speed
+                let step_dist =
+                    dist_points_f32(Point2::new(cur_x, cur_y), Point2::new(node.x, node.y));
+                step_dist / base_speed
             }
             "town" => TOWN_WARP_COST,
             "transport" => 3.2,
