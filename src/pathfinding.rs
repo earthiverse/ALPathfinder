@@ -7,8 +7,8 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::geometry::dist_points_f32;
-use crate::state::{BANK_PENALTY, Edge, MapData, Node, PathfinderState, point_key};
-use crate::walkability::{is_walkable_face_handle, is_walkable_vertex_handle};
+use crate::state::{BANK_PENALTY, Edge, MapData, Node, PathfinderState};
+use crate::walkability::{can_walk_on_map, is_walkable_face_handle, is_walkable_vertex_handle};
 use crate::{PathNode, PathOptions};
 
 pub(crate) const TOWN_WARP_COST: f32 = 3.812;
@@ -154,9 +154,8 @@ impl PathfinderState {
                 if best.is_some_and(|(_, best_d2)| dist_sq >= best_d2) {
                     return;
                 }
-                if self.can_walk_path_on_grid(
-                    grid,
-                    map_name,
+                if can_walk_on_map(
+                    map_data,
                     pos.x.trunc() as i32,
                     pos.y.trunc() as i32,
                     tx_i32,
@@ -181,20 +180,9 @@ impl PathfinderState {
                 try_candidate(&mut best, v.data().node_index, v.position());
             }
 
-            let cur_d2 = best.unwrap().1;
-            let has_closer_cheat_endpoint = self.cheat_paths.iter().any(|cp| {
-                cp.map == map_name && {
-                    let d1 = (cp.x1 - x) * (cp.x1 - x) + (cp.y1 - y) * (cp.y1 - y);
-                    let d2 = (cp.x2 - x) * (cp.x2 - x) + (cp.y2 - y) * (cp.y2 - y);
-                    d1 < cur_d2 || d2 < cur_d2
-                }
-            });
-
-            if has_closer_cheat_endpoint {
-                // Cheat path endpoints live in map_nodes rather than the CDT.
-                for &idx in nodes_for_map {
-                    try_candidate(&mut best, idx, self.graph[idx].point);
-                }
+            // Cheat-path endpoints live in cheat_nodes rather than the CDT
+            for &idx in &map_data.cheat_nodes {
+                try_candidate(&mut best, idx, self.graph[idx].point);
             }
 
             return best.map(|(idx, _)| idx);
@@ -281,9 +269,8 @@ impl PathfinderState {
             if anchors.iter().any(|&(idx, _)| idx == node_index) {
                 return;
             }
-            if !self.can_walk_path_on_grid(
-                grid,
-                map_name,
+            if !can_walk_on_map(
+                map_data,
                 pos.x.trunc() as i32,
                 pos.y.trunc() as i32,
                 tx_i32,
@@ -307,9 +294,8 @@ impl PathfinderState {
             let node_index = v.data().node_index;
             if pos.x == x
                 && pos.y == y
-                && self.can_walk_path_on_grid(
-                    grid,
-                    map_name,
+                && can_walk_on_map(
+                    map_data,
                     pos.x.trunc() as i32,
                     pos.y.trunc() as i32,
                     tx_i32,
@@ -329,20 +315,8 @@ impl PathfinderState {
         }
 
         // Include walkable cheat-path endpoints on this map since they are not stored in the CDT
-        let has_map_cheats = self.cheat_paths.iter().any(|cp| cp.map == map_name);
-        if has_map_cheats {
-            for &idx in nodes_for_map {
-                let pos = self.graph[idx].point;
-                let key = point_key(pos);
-                let is_cheat_endpoint = self.cheat_paths.iter().any(|cp| {
-                    cp.map == map_name
-                        && (point_key(Point2::new(cp.x1, cp.y1)) == key
-                            || point_key(Point2::new(cp.x2, cp.y2)) == key)
-                });
-                if is_cheat_endpoint {
-                    try_push(&mut anchors, &mut min_d2, idx, pos);
-                }
-            }
+        for &idx in &map_data.cheat_nodes {
+            try_push(&mut anchors, &mut min_d2, idx, self.graph[idx].point);
         }
 
         if anchors.is_empty()
@@ -887,20 +861,13 @@ pub(crate) fn simplify_path(
     } else {
         let mut furthest_from_origin = 0;
         if lead_moves > 1
-            && let Some(grid) = state.grid_by_name(origin_map)
+            && let Some(map_data) = state.map_by_name(origin_map)
         {
             let from_x = origin_point.x as i32;
             let from_y = origin_point.y as i32;
             for j in (1..lead_moves).rev() {
                 let to_node = &path[j];
-                if state.can_walk_path_on_grid(
-                    grid,
-                    origin_map,
-                    from_x,
-                    from_y,
-                    to_node.x as i32,
-                    to_node.y as i32,
-                ) {
+                if can_walk_on_map(map_data, from_x, from_y, to_node.x as i32, to_node.y as i32) {
                     furthest_from_origin = j;
                     break;
                 }
@@ -937,20 +904,13 @@ pub(crate) fn simplify_path(
 
         let mut furthest = i + 1;
         if walk_end > i + 1
-            && let Some(grid) = state.grid_by_name(&from_node.map)
+            && let Some(map_data) = state.map_by_name(&from_node.map)
         {
             let from_x = from_node.x as i32;
             let from_y = from_node.y as i32;
             for j in (i + 2..=walk_end).rev() {
                 let to_node = &path[j];
-                if state.can_walk_path_on_grid(
-                    grid,
-                    &from_node.map,
-                    from_x,
-                    from_y,
-                    to_node.x as i32,
-                    to_node.y as i32,
-                ) {
+                if can_walk_on_map(map_data, from_x, from_y, to_node.x as i32, to_node.y as i32) {
                     furthest = j;
                     break;
                 }

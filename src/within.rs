@@ -295,11 +295,9 @@ impl PathfinderState {
             }
         }
 
-        if self.cheat_paths.iter().any(|cp| cp.map == map_to_name)
-            && let Some(nodes_for_map) = self.map_by_id(end_map_id).map(|m| m.nodes.as_slice())
-        {
+        if let Some(cheat_nodes) = self.map_by_id(end_map_id).map(|m| m.cheat_nodes.as_slice()) {
             let target_t = point_to_f64(target);
-            for &idx in nodes_for_map {
+            for &idx in cheat_nodes {
                 let pos = self.graph[idx].point;
                 if is_valid_within_point(end_grid, pos, target_t, radius as f64) {
                     update_terminal(&mut terminal_goals, idx, 0.0, pos);

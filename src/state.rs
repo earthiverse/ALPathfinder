@@ -122,6 +122,8 @@ pub(crate) struct MapData {
     pub(crate) town_spawn: Option<NodeIndex>,
     pub(crate) exits: Vec<MapExit>,
     pub(crate) outgoing_links: Vec<OutgoingLink>,
+    pub(crate) cheat_segments: Vec<[Point2<f32>; 2]>,
+    pub(crate) cheat_nodes: Vec<NodeIndex>,
 }
 
 pub(crate) struct PathfinderState {
@@ -168,6 +170,11 @@ impl PathfinderState {
         self.maps.get(map_id).and_then(Option::as_ref)
     }
 
+    pub(crate) fn map_by_name(&self, map_name: &str) -> Option<&MapData> {
+        let &map_id = self.map_indices.get(map_name)?;
+        self.map_by_id(map_id)
+    }
+
     pub(crate) fn map_is_bank(&self, map_id: usize) -> bool {
         self.map_by_id(map_id).is_some_and(|m| m.is_bank)
     }
@@ -177,8 +184,7 @@ impl PathfinderState {
     }
 
     pub(crate) fn grid_by_name(&self, map_name: &str) -> Option<&Cdt> {
-        let &map_id = self.map_indices.get(map_name)?;
-        self.grid_by_id(map_id)
+        self.map_by_name(map_name).map(|m| &m.grid)
     }
 
     pub(crate) fn allocate_map_id(&mut self, map_name: &str) -> usize {

@@ -513,6 +513,8 @@ impl PathfinderState {
             town_spawn,
             exits: Vec::new(),
             outgoing_links,
+            cheat_segments: Vec::new(),
+            cheat_nodes: Vec::new(),
         });
 
         let matching_cheats: Vec<CheatPath> = self
@@ -540,8 +542,20 @@ impl PathfinderState {
             }
         }
 
-        let node_a = self.ensure_connected_point_on_map(map_id, Point2::new(cp.x1, cp.y1));
-        let node_b = self.ensure_connected_point_on_map(map_id, Point2::new(cp.x2, cp.y2));
+        let p1 = Point2::new(cp.x1, cp.y1);
+        let p2 = Point2::new(cp.x2, cp.y2);
+        let node_a = self.ensure_connected_point_on_map(map_id, p1);
+        let node_b = self.ensure_connected_point_on_map(map_id, p2);
+
+        if let Some(Some(map_data)) = self.maps.get_mut(map_id) {
+            map_data.cheat_segments.push([p1, p2]);
+            if !map_data.cheat_nodes.contains(&node_a) {
+                map_data.cheat_nodes.push(node_a);
+            }
+            if !map_data.cheat_nodes.contains(&node_b) {
+                map_data.cheat_nodes.push(node_b);
+            }
+        }
 
         let dx = cp.x2 - cp.x1;
         let dy = cp.y2 - cp.y1;

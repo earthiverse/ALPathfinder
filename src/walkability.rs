@@ -10,7 +10,7 @@ use crate::SafeWalkPoint;
 use crate::geometry::{
     closest_point_on_triangle_f64, dist_sq_f64, dist_sq_point_to_segment_f64, point_to_f64,
 };
-use crate::state::{Cdt, PathfinderState};
+use crate::state::{Cdt, MapData, PathfinderState};
 
 #[inline]
 pub(crate) fn is_walkable_face_handle(grid: &Cdt, face: FixedFaceHandle<InnerTag>) -> bool {
@@ -521,6 +521,40 @@ fn find_closest_walkable_on_grid(
     best.map(|(pt, _)| pt)
 }
 
+pub(crate) fn is_cheat_segment_on_map(
+    map_data: &MapData,
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+) -> bool {
+    for &[p1, p2] in &map_data.cheat_segments {
+        let cx1 = p1.x.trunc() as i32;
+        let cy1 = p1.y.trunc() as i32;
+        let cx2 = p2.x.trunc() as i32;
+        let cy2 = p2.y.trunc() as i32;
+
+        if (x1 == cx1 && y1 == cy1 && x2 == cx2 && y2 == cy2)
+            || (x1 == cx2 && y1 == cy2 && x2 == cx1 && y2 == cy1)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn can_walk_on_map(map_data: &MapData, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
+    if is_cheat_segment_on_map(map_data, x1, y1, x2, y2) {
+        return true;
+    }
+
+    can_walk_segment_on_grid(
+        &map_data.grid,
+        Point2::new(x1 as f32, y1 as f32),
+        Point2::new(x2 as f32, y2 as f32),
+    )
+}
+
 impl PathfinderState {
     pub(crate) fn is_walkable(&self, map_name: &str, x: f32, y: f32) -> bool {
         if !x.is_finite() || !y.is_finite() {
@@ -553,61 +587,12 @@ impl PathfinderState {
         })
     }
 
-    pub(crate) fn is_cheat_path_match(
-        &self,
-        grid: &Cdt,
-        map_name: &str,
-        x1: i32,
-        y1: i32,
-        x2: i32,
-        y2: i32,
-    ) -> bool {
-        for cp in &self.cheat_paths {
-            if cp.map == map_name
-                && is_walkable_grid(grid, cp.x1.trunc(), cp.y1.trunc())
-                && is_walkable_grid(grid, cp.x2.trunc(), cp.y2.trunc())
-            {
-                let cx1 = cp.x1.trunc() as i32;
-                let cy1 = cp.y1.trunc() as i32;
-                let cx2 = cp.x2.trunc() as i32;
-                let cy2 = cp.y2.trunc() as i32;
-
-                if (x1 == cx1 && y1 == cy1 && x2 == cx2 && y2 == cy2)
-                    || (x1 == cx2 && y1 == cy2 && x2 == cx1 && y2 == cy1)
-                {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    pub(crate) fn can_walk_path_on_grid(
-        &self,
-        grid: &Cdt,
-        map_name: &str,
-        x1: i32,
-        y1: i32,
-        x2: i32,
-        y2: i32,
-    ) -> bool {
-        if self.is_cheat_path_match(grid, map_name, x1, y1, x2, y2) {
-            return true;
-        }
-
-        can_walk_segment_on_grid(
-            grid,
-            Point2::new(x1 as f32, y1 as f32),
-            Point2::new(x2 as f32, y2 as f32),
-        )
-    }
-
     pub(crate) fn can_walk_path(&self, map_name: &str, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
-        let Some(grid) = self.grid_by_name(map_name) else {
+        let Some(map_data) = self.map_by_name(map_name) else {
             return false;
         };
 
-        self.can_walk_path_on_grid(grid, map_name, x1, y1, x2, y2)
+        can_walk_on_map(map_data, x1, y1, x2, y2)
     }
 
     pub(crate) fn get_safe_walk_node(
@@ -622,7 +607,8 @@ impl PathfinderState {
             return None;
         }
 
-        let grid = self.grid_by_name(map_name)?;
+        let map_data = self.map_by_name(map_name)?;
+        let grid = &map_data.grid;
 
         if !is_walkable_grid(grid, x_from.trunc(), y_from.trunc()) {
             // Starting position is not walkable
@@ -639,9 +625,8 @@ impl PathfinderState {
         }
 
         // Check cheat paths, if it overlaps, consider it safe to walk (even though it's not)
-        if self.is_cheat_path_match(
-            grid,
-            map_name,
+        if is_cheat_segment_on_map(
+            map_data,
             x_from.trunc() as i32,
             y_from.trunc() as i32,
             x_to.trunc() as i32,
