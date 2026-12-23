@@ -60,6 +60,7 @@ pub(crate) struct EdgeData {
 pub(crate) struct Node {
     pub(crate) map_id: usize,
     pub(crate) point: Point2<f32>,
+    pub(crate) is_hub: bool,
 }
 
 impl Eq for Node {}
@@ -68,12 +69,14 @@ impl std::hash::Hash for Node {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.map_id.hash(state);
         point_key(self.point).hash(state);
+        self.is_hub.hash(state);
     }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum Edge {
     Walk(f32),
+    Hub,
     Town,
     Door(u8),
     Transport(u8),
@@ -126,7 +129,7 @@ pub(crate) struct MapExit {
 
 #[derive(Clone, Debug)]
 pub(crate) struct OutgoingLink {
-    pub(crate) source_nodes: Vec<NodeIndex>,
+    pub(crate) hub_node: NodeIndex,
     pub(crate) reach: ExitReach,
     pub(crate) target_map: String,
     pub(crate) target_spawn: usize,
@@ -139,6 +142,7 @@ pub(crate) struct MapData {
     pub(crate) is_bank: bool,
     pub(crate) grid: Cdt,
     pub(crate) nodes: Vec<NodeIndex>,
+    pub(crate) hub_nodes: Vec<NodeIndex>,
     pub(crate) spawn_nodes: Vec<NodeIndex>,
     pub(crate) town_spawn: Option<NodeIndex>,
     pub(crate) exits: Vec<MapExit>,
@@ -232,6 +236,9 @@ impl PathfinderState {
         if let Some(removed) = self.maps.get_mut(map_id).and_then(Option::take) {
             for node_idx in removed.nodes {
                 self.graph.remove_node(node_idx);
+            }
+            for hub_idx in removed.hub_nodes {
+                self.graph.remove_node(hub_idx);
             }
         }
         self.free_map_ids.push(map_id);

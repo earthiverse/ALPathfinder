@@ -38,10 +38,36 @@ fn get_or_add_local_node(
     point: Point2<f32>,
 ) -> NodeIndex {
     *local_nodes.entry(point_key(point)).or_insert_with(|| {
-        let idx = graph.add_node(Node { map_id, point });
+        let idx = graph.add_node(Node {
+            map_id,
+            point,
+            is_hub: false,
+        });
         map_nodes.push(idx);
         idx
     })
+}
+
+fn add_exit_hub(
+    graph: &mut StableGraph<Node, Edge>,
+    hub_nodes: &mut Vec<NodeIndex>,
+    map_id: usize,
+    point: Point2<f32>,
+    mut source_nodes: Vec<NodeIndex>,
+) -> NodeIndex {
+    // Keep one-way exit hubs out of map_nodes so closest-node lookups never snap onto them
+    let hub_node = graph.add_node(Node {
+        map_id,
+        point,
+        is_hub: true,
+    });
+    hub_nodes.push(hub_node);
+    source_nodes.sort_unstable();
+    source_nodes.dedup();
+    for src_node in source_nodes {
+        graph.add_edge(src_node, hub_node, Edge::Hub);
+    }
+    hub_node
 }
 
 fn flood_fill_holes(triangulation: &mut Cdt, spawn_points: Vec<FixedVertexHandle>) {
@@ -290,6 +316,7 @@ impl PathfinderState {
             spawns.push(handle);
         }
 
+        let mut hub_nodes: Vec<NodeIndex> = Vec::new();
         let mut outgoing_links: Vec<OutgoingLink> = Vec::new();
 
         for door in map.doors.iter() {
@@ -372,8 +399,16 @@ impl PathfinderState {
                 source_nodes.push(node_index);
             }
 
-            outgoing_links.push(OutgoingLink {
+            let hub_node = add_exit_hub(
+                &mut self.graph,
+                &mut hub_nodes,
+                map_id,
+                Point2::new(spawn_x, spawn_y),
                 source_nodes,
+            );
+
+            outgoing_links.push(OutgoingLink {
+                hub_node,
                 reach: ExitReach::Rect {
                     min: Point2::new(reach_min_x, reach_min_y),
                     max: Point2::new(reach_max_x, reach_max_y),
@@ -418,17 +453,26 @@ impl PathfinderState {
                         continue;
                     }
 
+                    let has_other_destination = places
+                        .keys()
+                        .any(|destination_map_name| destination_map_name != map_name);
+                    if !has_other_destination {
+                        continue;
+                    }
+
                     let source_nodes: Vec<NodeIndex> = triangulation
                         .get_vertices_in_circle(point, TRANSPORT_RADIUS_SQUARED)
                         .map(|n| n.data().node_index)
                         .collect();
+                    let hub_node =
+                        add_exit_hub(&mut self.graph, &mut hub_nodes, map_id, point, source_nodes);
 
                     for (destination_map_name, &destination_spawn_index) in places {
                         if destination_map_name == map_name {
                             continue; // Can't transport to same map
                         }
                         outgoing_links.push(OutgoingLink {
-                            source_nodes: source_nodes.clone(),
+                            hub_node,
                             reach: ExitReach::Circle {
                                 center: point,
                                 radius: TRANSPORT_RADIUS,
@@ -443,14 +487,22 @@ impl PathfinderState {
             }
         }
 
+        let spawn_nodes: Vec<NodeIndex> = spawns
+            .iter()
+            .map(|&s| triangulation.vertex(s).data().node_index)
+            .collect();
+
         // Add leave logic (leaving sends you to spawn 0 on main)
         if map_name == "jail" || map_name == "cyberland" || is_zone {
-            let source_nodes: Vec<NodeIndex> = triangulation
-                .vertices()
-                .map(|v| v.data().node_index)
-                .collect();
+            let hub_node = add_exit_hub(
+                &mut self.graph,
+                &mut hub_nodes,
+                map_id,
+                Point2::new(0.0, 0.0),
+                spawn_nodes.clone(),
+            );
             outgoing_links.push(OutgoingLink {
-                source_nodes,
+                hub_node,
                 reach: ExitReach::Anywhere,
                 target_map: "main".to_string(),
                 target_spawn: 0,
@@ -458,11 +510,6 @@ impl PathfinderState {
                 exit_cost: 0.812,
             });
         }
-
-        let spawn_nodes: Vec<NodeIndex> = spawns
-            .iter()
-            .map(|&s| triangulation.vertex(s).data().node_index)
-            .collect();
 
         // Record town spawn unless this is a zone_* map (which disallows town warps)
         let town_spawn = if !is_zone {
@@ -509,6 +556,7 @@ impl PathfinderState {
             is_bank,
             grid: triangulation,
             nodes: map_nodes,
+            hub_nodes,
             spawn_nodes,
             town_spawn,
             exits: Vec::new(),
@@ -596,7 +644,11 @@ impl PathfinderState {
             }
         };
 
-        let new_idx = self.graph.add_node(Node { map_id, point });
+        let new_idx = self.graph.add_node(Node {
+            map_id,
+            point,
+            is_hub: false,
+        });
         if let Some(Some(map_data)) = self.maps.get_mut(map_id) {
             map_data.nodes.push(new_idx);
         }
@@ -632,9 +684,8 @@ impl PathfinderState {
                 continue;
             };
 
-            for &src_node in &link.source_nodes {
-                self.graph.add_edge(src_node, dest_node, link.edge.clone());
-            }
+            self.graph
+                .add_edge(link.hub_node, dest_node, link.edge.clone());
             let has_bank_penalty = matches!(link.edge, Edge::Door(_))
                 && !source_is_bank
                 && self.map_is_bank(target_map_id);
@@ -680,9 +731,8 @@ impl PathfinderState {
             let Some(&dest_node) = target_spawns.get(link.target_spawn) else {
                 continue;
             };
-            for &src_node in &link.source_nodes {
-                self.graph.add_edge(src_node, dest_node, link.edge.clone());
-            }
+            self.graph
+                .add_edge(link.hub_node, dest_node, link.edge.clone());
             let source_is_bank = self.map_is_bank(from_map_id);
             let has_bank_penalty =
                 matches!(link.edge, Edge::Door(_)) && !source_is_bank && target_is_bank;

@@ -153,6 +153,7 @@ pub(crate) fn get_edge_cost(
 ) -> f32 {
     match weight {
         Edge::Walk(dist) => *dist / base_speed,
+        Edge::Hub => 0.0,
         Edge::Transport(_) => 3.2,
         Edge::Town => TOWN_WARP_COST,
         Edge::Door(_) => {
@@ -966,72 +967,73 @@ pub(crate) fn build_path(
     has_initial_town_warp: bool,
 ) -> Vec<PathNode> {
     let graph = &state.graph;
-    let mut path_nodes: Vec<PathNode> = path
-        .iter()
-        .enumerate()
-        .map(|(i, &idx)| {
-            let node = &graph[idx];
+    let mut path_nodes: Vec<PathNode> = Vec::with_capacity(path.len() + 1);
+    for (i, &idx) in path.iter().enumerate() {
+        let node = &graph[idx];
+        if node.is_hub {
+            // Skip zero-cost exit hubs so the next transition step reads its edge directly from the hub
+            continue;
+        }
 
-            // Get the method from the edge leading TO this node
-            let edge = if i == 0 {
-                has_initial_town_warp.then_some(&Edge::Town)
-            } else {
-                graph
-                    .edges_connecting(path[i - 1], idx)
-                    .filter(|e| !rules.is_town_avoided || !matches!(e.weight(), Edge::Town))
-                    .min_by(|e1, e2| {
-                        let c1 = get_edge_cost(
-                            e1.weight(),
-                            e1.source(),
-                            e1.target(),
-                            graph,
-                            rules.base_speed,
-                            rules.is_bank_endpoint,
-                            &state.maps,
-                        );
-                        let c2 = get_edge_cost(
-                            e2.weight(),
-                            e2.source(),
-                            e2.target(),
-                            graph,
-                            rules.base_speed,
-                            rules.is_bank_endpoint,
-                            &state.maps,
-                        );
-                        c1.partial_cmp(&c2).unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                    .map(|e| e.weight())
-            };
+        // Get the method from the edge leading TO this node
+        let edge = if i == 0 {
+            has_initial_town_warp.then_some(&Edge::Town)
+        } else {
+            graph
+                .edges_connecting(path[i - 1], idx)
+                .filter(|e| !rules.is_town_avoided || !matches!(e.weight(), Edge::Town))
+                .min_by(|e1, e2| {
+                    let c1 = get_edge_cost(
+                        e1.weight(),
+                        e1.source(),
+                        e1.target(),
+                        graph,
+                        rules.base_speed,
+                        rules.is_bank_endpoint,
+                        &state.maps,
+                    );
+                    let c2 = get_edge_cost(
+                        e2.weight(),
+                        e2.source(),
+                        e2.target(),
+                        graph,
+                        rules.base_speed,
+                        rules.is_bank_endpoint,
+                        &state.maps,
+                    );
+                    c1.partial_cmp(&c2).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|e| e.weight())
+        };
 
-            PathNode {
-                map: state
-                    .map_by_id(node.map_id)
-                    .map(|m| m.name.clone())
-                    .unwrap_or_default(),
-                x: node.point.x,
-                y: node.point.y,
-                method: match edge {
-                    Some(Edge::Town) => "town",
-                    Some(Edge::Door(_)) => "door",
-                    Some(Edge::Transport(_)) => "transport",
-                    Some(Edge::Enter(_)) => "enter",
-                    Some(Edge::Leave(_)) => "leave",
-                    _ => "move",
-                },
-                spawn: match edge {
-                    Some(Edge::Door(spawn) | Edge::Transport(spawn) | Edge::Leave(spawn)) => {
-                        Some(*spawn)
-                    }
-                    Some(Edge::Enter(data)) => Some(data.0),
-                    _ => None,
-                },
-                key: match edge {
-                    Some(Edge::Enter(data)) => data.1.clone(),
-                    _ => None,
-                },
-            }
-        })
-        .collect();
+        path_nodes.push(PathNode {
+            map: state
+                .map_by_id(node.map_id)
+                .map(|m| m.name.clone())
+                .unwrap_or_default(),
+            x: node.point.x,
+            y: node.point.y,
+            method: match edge {
+                Some(Edge::Town) => "town",
+                Some(Edge::Door(_)) => "door",
+                Some(Edge::Transport(_)) => "transport",
+                Some(Edge::Enter(_)) => "enter",
+                Some(Edge::Leave(_)) => "leave",
+                _ => "move",
+            },
+            spawn: match edge {
+                Some(Edge::Door(spawn) | Edge::Transport(spawn) | Edge::Leave(spawn)) => {
+                    Some(*spawn)
+                }
+                Some(Edge::Enter(data)) => Some(data.0),
+                _ => None,
+            },
+            key: match edge {
+                Some(Edge::Enter(data)) => data.1.clone(),
+                _ => None,
+            },
+        });
+    }
 
     // Add the final node
     if path_nodes.last().is_none_or(|n| {

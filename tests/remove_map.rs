@@ -513,3 +513,75 @@ fn test_door_start_omits_zero_length_move() {
     assert_eq!(walk_to_door_path[1].map, "cave");
     assert_eq!(walk_to_door_path[1].method, "door");
 }
+
+#[test]
+fn test_transporter_hub_blocks_local_walk_shortcut() {
+    let mut g = GData::default();
+
+    // A wall at y = 0 splits (0, -80) from (0, 80), while both points sit inside the transporter's 150px radius
+    let main_map = GMap {
+        spawns: vec![[0.0, -80.0], [0.0, 80.0]].into_boxed_slice(),
+        npcs: Some(
+            vec![GMapNpc {
+                id: "transporter".to_string(),
+                position: Some([0.0, -20.0]),
+                positions: None,
+            }]
+            .into_boxed_slice(),
+        ),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            y_lines: Some(vec![[0, -500, 500]]),
+            x_lines: Some(vec![[-400, -400, 400], [400, -400, 400]]),
+            ..Default::default()
+        },
+    );
+
+    let winterland_map = GMap {
+        spawns: vec![[10.0, 20.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("winterland".to_string(), winterland_map);
+    g.geometry
+        .insert("winterland".to_string(), GGeometry::default());
+
+    g.npcs.insert(
+        "transporter".to_string(),
+        GNpc {
+            places: Some(HashMap::from([("winterland".to_string(), 0)])),
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    // Check that the one-way transporter hub cannot bridge the two sealed rooms on main
+    let avoid_town = alpathfinder::PathOptions {
+        avoid_town: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        pf.get_path_nodes("main", 0.0, -80.0, "main", 0.0, 80.0, Some(&avoid_town)),
+        None
+    );
+
+    // Check that cross-map transport from inside the 150px radius still routes through the hub
+    let transport_path = pf
+        .get_path_nodes(
+            "main",
+            0.0,
+            -80.0,
+            "winterland",
+            10.0,
+            20.0,
+            Some(&avoid_town),
+        )
+        .expect("Expected cross-map path through transporter hub");
+    assert_eq!(transport_path.len(), 1);
+    assert_eq!(transport_path[0].map, "winterland");
+    assert_eq!(transport_path[0].method, "transport");
+}
