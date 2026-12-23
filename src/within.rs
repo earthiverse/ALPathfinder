@@ -1,8 +1,8 @@
 use petgraph::graph::NodeIndex;
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashSet};
 use spade::handles::{FixedFaceHandle, InnerTag};
 use spade::{Point2, PositionInTriangulation, Triangulation};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 
 use crate::PathNode;
 use crate::geometry::{
@@ -11,8 +11,8 @@ use crate::geometry::{
     point_toward_target_within,
 };
 use crate::pathfinding::{
-    HeuristicTarget, ResolvedPathOptions, TOWN_WARP_COST, TravelCostRules, build_path,
-    path_travel_cost, simplify_path,
+    HeuristicTarget, ResolvedPathOptions, TOWN_WARP_COST, TerminalGoal, TravelCostRules,
+    build_path, path_travel_cost, simplify_path,
 };
 use crate::state::{Cdt, MapPoint, PathfinderState};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
@@ -217,32 +217,18 @@ impl PathfinderState {
         }
 
         let walkable_faces = collect_walkable_faces_in_disk(end_grid, to.point, radius);
-        let mut terminal_goals: FxHashMap<NodeIndex, (f32, Point2<f32>)> =
-            HashMap::with_hasher(FxBuildHasher);
-
-        let update_terminal = |terminal_goals: &mut FxHashMap<NodeIndex, (f32, Point2<f32>)>,
-                               node_index: NodeIndex,
-                               cost: f32,
-                               pt: Point2<f32>| {
-            if terminal_goals
-                .get(&node_index)
-                .is_none_or(|&(best_cost, _)| cost < best_cost)
-            {
-                terminal_goals.insert(node_index, (cost, pt));
-            }
-        };
+        let mut terminal_goals: Vec<TerminalGoal> = Vec::with_capacity(walkable_faces.len() * 3);
 
         for &face in &walkable_faces {
             for v in end_grid.face(face).vertices() {
                 if let Some((q, dist)) =
                     closest_point_in_face_and_disk(end_grid, face, v.position(), to.point, radius)
                 {
-                    update_terminal(
-                        &mut terminal_goals,
-                        v.data().node_index,
-                        dist / opts.base_speed,
-                        q,
-                    );
+                    terminal_goals.push(TerminalGoal {
+                        node: v.data().node_index,
+                        cost: dist / opts.base_speed,
+                        point: q,
+                    });
                 }
             }
         }
@@ -252,7 +238,11 @@ impl PathfinderState {
             for v in end_grid.vertices() {
                 let pos = v.position();
                 if dist_f64(point_to_f64(pos), target_t) <= radius as f64 {
-                    update_terminal(&mut terminal_goals, v.data().node_index, 0.0, pos);
+                    terminal_goals.push(TerminalGoal {
+                        node: v.data().node_index,
+                        cost: 0.0,
+                        point: pos,
+                    });
                 }
             }
             for edge in end_grid.undirected_edges() {
@@ -272,12 +262,11 @@ impl PathfinderState {
                     ) {
                         let q = Point2::new(qx as f32, qy as f32);
                         if is_valid_within_point(end_grid, q, target_t, radius as f64) {
-                            update_terminal(
-                                &mut terminal_goals,
-                                v.data().node_index,
-                                d2.sqrt() as f32 / opts.base_speed,
-                                q,
-                            );
+                            terminal_goals.push(TerminalGoal {
+                                node: v.data().node_index,
+                                cost: d2.sqrt() as f32 / opts.base_speed,
+                                point: q,
+                            });
                         }
                     }
                 }
@@ -289,7 +278,11 @@ impl PathfinderState {
             for &idx in cheat_nodes {
                 let pos = self.graph[idx].point;
                 if is_valid_within_point(end_grid, pos, target_t, radius as f64) {
-                    update_terminal(&mut terminal_goals, idx, 0.0, pos);
+                    terminal_goals.push(TerminalGoal {
+                        node: idx,
+                        cost: 0.0,
+                        point: pos,
+                    });
                 }
             }
         }
@@ -315,7 +308,8 @@ impl PathfinderState {
             } else if walkable_faces.is_empty()
                 && is_walkable_grid(start_grid, from.point.x, from.point.y)
             {
-                for &(_, pt) in terminal_goals.values() {
+                for goal in &terminal_goals {
+                    let pt = goal.point;
                     let cost = dist_f64(point_to_f64(from.point), point_to_f64(pt)) as f32
                         / opts.base_speed;
                     if direct_best.is_none_or(|(best_cost, _)| cost < best_cost)

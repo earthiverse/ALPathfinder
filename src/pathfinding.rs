@@ -1,10 +1,11 @@
 use petgraph::stable_graph::{NodeIndex, StableGraph};
-use petgraph::visit::EdgeRef;
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use petgraph::visit::{EdgeRef, NodeIndexable};
+use rustc_hash::FxHashSet;
 use spade::handles::FixedVertexHandle;
 use spade::{FloatTriangulation, Point2, PositionInTriangulation, Triangulation};
+use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 
 use crate::geometry::dist_points_f32;
 use crate::state::{BANK_PENALTY, Edge, MapData, MapPoint, Node, PathfinderState};
@@ -13,16 +14,26 @@ use crate::{PathNode, PathOptions};
 
 pub(crate) const TOWN_WARP_COST: f32 = 3.812;
 
+const NO_PARENT: u32 = u32::MAX;
+const VIRTUAL_GOAL: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TerminalGoal {
+    pub(crate) node: NodeIndex,
+    pub(crate) cost: f32,
+    pub(crate) point: Point2<f32>,
+}
+
 #[derive(Copy, Clone, Debug)]
 struct QueueState {
     f_score: f32,
     g_score: f32,
-    node: Option<NodeIndex>,
+    node_raw: u32,
 }
 
 impl PartialEq for QueueState {
     fn eq(&self, other: &Self) -> bool {
-        self.f_score.to_bits() == other.f_score.to_bits() && self.node == other.node
+        self.cmp(other) == Ordering::Equal
     }
 }
 
@@ -34,6 +45,7 @@ impl Ord for QueueState {
             .f_score
             .total_cmp(&self.f_score)
             .then_with(|| other.g_score.total_cmp(&self.g_score))
+            .then_with(|| self.node_raw.cmp(&other.node_raw))
     }
 }
 
@@ -41,6 +53,46 @@ impl PartialOrd for QueueState {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
+}
+
+#[derive(Default)]
+struct AstarScratch {
+    generation: u32,
+    seen_generation: Vec<u32>,
+    g_scores: Vec<f32>,
+    came_from: Vec<u32>,
+    goal_generation: Vec<u32>,
+    goal_costs: Vec<f32>,
+    goal_points: Vec<Point2<f32>>,
+    open: BinaryHeap<QueueState>,
+}
+
+impl AstarScratch {
+    fn begin_search(&mut self, node_bound: usize) -> u32 {
+        if self.seen_generation.len() < node_bound {
+            self.seen_generation.resize(node_bound, 0);
+            self.g_scores.resize(node_bound, 0.0);
+            self.came_from.resize(node_bound, NO_PARENT);
+            self.goal_generation.resize(node_bound, 0);
+            self.goal_costs.resize(node_bound, 0.0);
+            self.goal_points.resize(node_bound, Point2::new(0.0, 0.0));
+        }
+
+        self.open.clear();
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            // Reset stamps on u32 wraparound so 0 always marks unvisited slots
+            self.seen_generation.fill(0);
+            self.goal_generation.fill(0);
+            self.generation = 1;
+        }
+        self.generation
+    }
+}
+
+thread_local! {
+    // Keep scratch buffers per-thread so Pathfinder queries stay &self and thread-safe without locking
+    static ASTAR_SCRATCH: RefCell<AstarScratch> = RefCell::new(AstarScratch::default());
 }
 
 #[derive(Clone, Copy)]
@@ -332,107 +384,149 @@ impl PathfinderState {
         starts: &[(NodeIndex, f32)],
         heuristic_target: &HeuristicTarget,
         avoided_map_vec: &[bool],
-        terminal_goals: &FxHashMap<NodeIndex, (f32, Point2<f32>)>,
+        terminal_goals: &[TerminalGoal],
     ) -> Option<(f32, Vec<NodeIndex>, Point2<f32>)> {
         if starts.is_empty() || terminal_goals.is_empty() {
             return None;
         }
 
         let graph = &self.graph;
+        let node_bound = graph.node_bound();
+        if node_bound == 0 {
+            return None;
+        }
+
         let heuristic_fn = |node_idx: NodeIndex| -> f32 {
             let current = &graph[node_idx];
             self.estimate_to_goal(current.map_id, current.point, heuristic_target)
         };
 
-        let mut open = BinaryHeap::new();
-        let mut g_scores: FxHashMap<Option<NodeIndex>, f32> = HashMap::with_hasher(FxBuildHasher);
-        let mut came_from: FxHashMap<Option<NodeIndex>, NodeIndex> =
-            HashMap::with_hasher(FxBuildHasher);
+        ASTAR_SCRATCH.with_borrow_mut(|scratch| {
+            let generation = scratch.begin_search(node_bound);
 
-        for &(start_idx, initial_g) in starts {
-            if g_scores
-                .get(&Some(start_idx))
-                .is_none_or(|&best| initial_g < best)
+            let mut has_valid_goal = false;
+            for goal in terminal_goals {
+                let idx = goal.node.index();
+                if idx >= node_bound {
+                    continue;
+                }
+                has_valid_goal = true;
+                if scratch.goal_generation[idx] != generation || goal.cost < scratch.goal_costs[idx]
+                {
+                    scratch.goal_generation[idx] = generation;
+                    scratch.goal_costs[idx] = goal.cost;
+                    scratch.goal_points[idx] = goal.point;
+                }
+            }
+            if !has_valid_goal {
+                return None;
+            }
+
+            for &(start_idx, initial_g) in starts {
+                let idx = start_idx.index();
+                if idx >= node_bound {
+                    continue;
+                }
+                if scratch.seen_generation[idx] != generation || initial_g < scratch.g_scores[idx] {
+                    scratch.seen_generation[idx] = generation;
+                    scratch.g_scores[idx] = initial_g;
+                    scratch.came_from[idx] = NO_PARENT;
+                    scratch.open.push(QueueState {
+                        f_score: initial_g + heuristic_fn(start_idx),
+                        g_score: initial_g,
+                        node_raw: idx as u32,
+                    });
+                }
+            }
+
+            let mut best_goal_g = f32::INFINITY;
+            let mut best_goal_parent: Option<NodeIndex> = None;
+
+            while let Some(QueueState {
+                g_score, node_raw, ..
+            }) = scratch.open.pop()
             {
-                g_scores.insert(Some(start_idx), initial_g);
-                open.push(QueueState {
-                    f_score: initial_g + heuristic_fn(start_idx),
-                    g_score: initial_g,
-                    node: Some(start_idx),
-                });
-            }
-        }
-
-        while let Some(QueueState { g_score, node, .. }) = open.pop() {
-            if g_scores.get(&node).is_some_and(|&best| g_score > best) {
-                continue;
-            }
-
-            let Some(u) = node else {
-                let mut path = Vec::new();
-                let mut cur = came_from[&None];
-                let (_, goal_point) = terminal_goals[&cur];
-                path.push(cur);
-                while let Some(&prev) = came_from.get(&Some(cur)) {
-                    cur = prev;
-                    path.push(cur);
+                if node_raw == VIRTUAL_GOAL {
+                    if g_score > best_goal_g {
+                        continue;
+                    }
+                    let goal_node = best_goal_parent?;
+                    let goal_point = scratch.goal_points[goal_node.index()];
+                    let mut path = Vec::new();
+                    let mut cur_raw = goal_node.index() as u32;
+                    while cur_raw != NO_PARENT {
+                        let cur_idx = cur_raw as usize;
+                        path.push(NodeIndex::new(cur_idx));
+                        cur_raw = scratch.came_from[cur_idx];
+                    }
+                    path.reverse();
+                    return Some((g_score, path, goal_point));
                 }
-                path.reverse();
-                return Some((g_score, path, goal_point));
-            };
 
-            if let Some(&(term_cost, _)) = terminal_goals.get(&u) {
-                let total_cost = g_score + term_cost;
-                if g_scores.get(&None).is_none_or(|&best| total_cost < best) {
-                    g_scores.insert(None, total_cost);
-                    came_from.insert(None, u);
-                    open.push(QueueState {
-                        f_score: total_cost,
-                        g_score: total_cost,
-                        node: None,
-                    });
-                }
-            }
-
-            for edge in graph.edges(u) {
-                if matches!(edge.weight(), Edge::Town)
-                    && (!heuristic_target.can_use_town
-                        || heuristic_target.no_town_map_id == Some(graph[u].map_id))
+                let u_idx = node_raw as usize;
+                if scratch.seen_generation[u_idx] == generation && g_score > scratch.g_scores[u_idx]
                 {
                     continue;
                 }
-                let v = edge.target();
-                if avoided_map_vec
-                    .get(graph[v].map_id)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    continue;
+                let u = NodeIndex::new(u_idx);
+
+                if scratch.goal_generation[u_idx] == generation {
+                    let total_cost = g_score + scratch.goal_costs[u_idx];
+                    if total_cost < best_goal_g {
+                        best_goal_g = total_cost;
+                        best_goal_parent = Some(u);
+                        scratch.open.push(QueueState {
+                            f_score: total_cost,
+                            g_score: total_cost,
+                            node_raw: VIRTUAL_GOAL,
+                        });
+                    }
                 }
 
-                let edge_cost = get_edge_cost(
-                    edge.weight(),
-                    edge.source(),
-                    edge.target(),
-                    graph,
-                    heuristic_target.base_speed,
-                    heuristic_target.is_bank_endpoint,
-                    &self.maps,
-                );
-                let next_g = g_score + edge_cost;
-                if g_scores.get(&Some(v)).is_none_or(|&best| next_g < best) {
-                    g_scores.insert(Some(v), next_g);
-                    came_from.insert(Some(v), u);
-                    open.push(QueueState {
-                        f_score: next_g + heuristic_fn(v),
-                        g_score: next_g,
-                        node: Some(v),
-                    });
+                for edge in graph.edges(u) {
+                    if matches!(edge.weight(), Edge::Town)
+                        && (!heuristic_target.can_use_town
+                            || heuristic_target.no_town_map_id == Some(graph[u].map_id))
+                    {
+                        continue;
+                    }
+                    let v = edge.target();
+                    if avoided_map_vec
+                        .get(graph[v].map_id)
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+
+                    let edge_cost = get_edge_cost(
+                        edge.weight(),
+                        edge.source(),
+                        edge.target(),
+                        graph,
+                        heuristic_target.base_speed,
+                        heuristic_target.is_bank_endpoint,
+                        &self.maps,
+                    );
+                    let next_g = g_score + edge_cost;
+                    let v_idx = v.index();
+                    if scratch.seen_generation[v_idx] != generation
+                        || next_g < scratch.g_scores[v_idx]
+                    {
+                        scratch.seen_generation[v_idx] = generation;
+                        scratch.g_scores[v_idx] = next_g;
+                        scratch.came_from[v_idx] = u_idx as u32;
+                        scratch.open.push(QueueState {
+                            f_score: next_g + heuristic_fn(v),
+                            g_score: next_g,
+                            node_raw: v_idx as u32,
+                        });
+                    }
                 }
             }
-        }
 
-        None
+            None
+        })
     }
 
     pub(crate) fn is_map_reachable(&self, start_map_id: usize, end_map_id: usize) -> bool {
@@ -638,11 +732,14 @@ impl PathfinderState {
             .into_iter()
             .map(|(idx, dist)| (idx, dist / resolved.base_speed))
             .collect();
-        let mut terminal_goals: FxHashMap<NodeIndex, (f32, Point2<f32>)> =
-            HashMap::with_hasher(FxBuildHasher);
-        for (idx, dist) in end_anchors {
-            terminal_goals.insert(idx, (dist / resolved.base_speed, to.point));
-        }
+        let terminal_goals: Vec<TerminalGoal> = end_anchors
+            .into_iter()
+            .map(|(node, dist)| TerminalGoal {
+                node,
+                cost: dist / resolved.base_speed,
+                point: to.point,
+            })
+            .collect();
 
         let is_bank_endpoint = self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
         let cost_rules = TravelCostRules {
