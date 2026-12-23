@@ -231,11 +231,6 @@ fn raycast_safe_walk(grid: &Cdt, p1: Point2<f32>, p2: Point2<f32>) -> Point2<f32
     }
 }
 
-#[inline]
-pub(crate) fn is_fully_walkable_grid(grid: &Cdt, x: f32, y: f32) -> bool {
-    is_walkable_grid(grid, x, y) && is_walkable_grid(grid, x.trunc(), y.trunc())
-}
-
 #[derive(Copy, Clone, Debug)]
 struct FaceSearchEntry {
     entry_dist_sq: f64,
@@ -262,20 +257,20 @@ impl PartialOrd for FaceSearchEntry {
     }
 }
 
-fn ensure_fully_walkable_in_face(
+fn ensure_walkable_in_face(
     grid: &Cdt,
     face: FixedFaceHandle<InnerTag>,
     query: (f64, f64),
     raw: (f64, f64),
 ) -> Option<(Point2<f32>, f64)> {
     let direct = Point2::new(raw.0 as f32, raw.1 as f32);
-    if is_fully_walkable_grid(grid, direct.x, direct.y) {
+    if is_walkable_grid(grid, direct.x, direct.y) {
         let d2 = dist_sq_f64(query, point_to_f64(direct));
         return Some((direct, d2));
     }
 
-    // Rounding to f32 or truncating toward zero on a diagonal hull edge can step just outside
-    // the walkable area; search nearby integer boundaries, face-interior pulls, and vertices.
+    // Rounding f64 to f32 on a diagonal hull edge can step slightly outside the walkable face;
+    // pull toward the face interior or fall back to its vertices.
     let mut best: Option<(Point2<f32>, f64)> = None;
     let mut consider = |candidate: Point2<f32>| {
         if !candidate.x.is_finite() || !candidate.y.is_finite() {
@@ -285,27 +280,10 @@ fn ensure_fully_walkable_in_face(
         if best.is_some_and(|(_, best_d2)| d2 >= best_d2) {
             return;
         }
-        if is_fully_walkable_grid(grid, candidate.x, candidate.y) {
+        if is_walkable_grid(grid, candidate.x, candidate.y) {
             best = Some((candidate, d2));
         }
     };
-
-    let fx = raw.0.floor();
-    let cx = raw.0.ceil();
-    let fy = raw.1.floor();
-    let cy = raw.1.ceil();
-    for (cand_x, cand_y) in [
-        (fx, raw.1),
-        (cx, raw.1),
-        (raw.0, fy),
-        (raw.0, cy),
-        (fx, fy),
-        (fx, cy),
-        (cx, fy),
-        (cx, cy),
-    ] {
-        consider(Point2::new(cand_x as f32, cand_y as f32));
-    }
 
     let center = point_to_f64(grid.face(face).center());
     let to_center_x = center.0 - raw.0;
@@ -386,7 +364,7 @@ fn find_closest_walkable_on_grid(
     };
     let max_dist_sq = max_dist_f64 * max_dist_f64;
 
-    if is_fully_walkable_grid(grid, x, y) {
+    if is_walkable_grid(grid, x, y) {
         return Some(Point2::new(x, y));
     }
     if max_dist_f64 == 0.0 {
@@ -403,7 +381,7 @@ fn find_closest_walkable_on_grid(
             let d2 = dist_sq_f64(query, point_to_f64(pos));
             if d2 <= max_dist_sq
                 && best.is_none_or(|(_, best_d2)| d2 < best_d2)
-                && is_fully_walkable_grid(grid, pos.x, pos.y)
+                && is_walkable_grid(grid, pos.x, pos.y)
             {
                 best = Some((pos, d2));
             }
@@ -491,7 +469,7 @@ fn find_closest_walkable_on_grid(
                 point_to_f64(p1),
                 point_to_f64(p2),
             );
-            if let Some((pt, d2)) = ensure_fully_walkable_in_face(grid, face, query, raw)
+            if let Some((pt, d2)) = ensure_walkable_in_face(grid, face, query, raw)
                 && d2 <= best_dist_sq
                 && best.is_none_or(|(_, prev_d2)| d2 < prev_d2)
             {
@@ -552,7 +530,7 @@ impl PathfinderState {
             return false;
         };
 
-        is_walkable_grid(grid, x.trunc(), y.trunc())
+        is_walkable_grid(grid, x, y)
     }
 
     pub(crate) fn find_closest_walkable(
@@ -598,7 +576,7 @@ impl PathfinderState {
         let map_data = self.map_by_name(map_name)?;
         let grid = &map_data.grid;
 
-        if !is_walkable_grid(grid, x_from.trunc(), y_from.trunc()) {
+        if !is_walkable_grid(grid, x_from, y_from) {
             // Starting position is not walkable
             return None;
         }
@@ -628,8 +606,7 @@ impl PathfinderState {
         let dy = y_to - y_from;
         let dist = (dx * dx + dy * dy).sqrt();
 
-        if dist <= f32::EPSILON || !is_walkable_grid(grid, p1.x, p1.y) {
-            // Either effectively zero-length move, or fractional start sits just inside a wall strip
+        if dist <= f32::EPSILON {
             return Some(SafeWalkPoint {
                 map: map_name.to_string(),
                 x: x_from,

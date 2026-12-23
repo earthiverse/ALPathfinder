@@ -535,8 +535,8 @@ impl PathfinderState {
             let Some(map_data) = self.map_by_id(map_id) else {
                 return;
             };
-            if !is_walkable_grid(&map_data.grid, cp.x1.trunc(), cp.y1.trunc())
-                || !is_walkable_grid(&map_data.grid, cp.x2.trunc(), cp.y2.trunc())
+            if !is_walkable_grid(&map_data.grid, cp.x1, cp.y1)
+                || !is_walkable_grid(&map_data.grid, cp.x2, cp.y2)
             {
                 return;
             }
@@ -576,10 +576,7 @@ impl PathfinderState {
             }
 
             // Connect to the containing CDT cell vertices so the new endpoint joins the local walkable component.
-            match map_data
-                .grid
-                .locate(Point2::new(point.x.trunc(), point.y.trunc()))
-            {
+            match map_data.grid.locate(point) {
                 PositionInTriangulation::OnVertex(v) => {
                     vec![map_data.grid.vertex(v).data().node_index]
                 }

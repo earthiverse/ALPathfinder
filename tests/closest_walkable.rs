@@ -53,7 +53,7 @@ fn test_fractional_wall_strip_projects_outside() {
     };
     g.maps.insert("halloween".to_string(), map_data);
 
-    // Bottom wall at y = -184 inflates to y = -176; (-200, -176.5) passes trunc but sits inside the wall.
+    // Bottom wall at y = -184 inflates to y = -176; (-200, -176.5) sits 0.5px inside the wall.
     let geom_data = GGeometry {
         y_lines: Some(vec![[-184, -280, -152]]),
         ..Default::default()
@@ -63,7 +63,15 @@ fn test_fractional_wall_strip_projects_outside() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "halloween").expect("prepare halloween");
 
-    assert!(pf.is_walkable("halloween", -200.0, -176.5));
+    assert!(!pf.is_walkable("halloween", -200.0, -176.5));
+    assert_eq!(
+        pf.get_safe_walk_node("halloween", -200.0, -176.5, -200.0, -150.0),
+        None
+    );
+    assert_eq!(
+        pf.get_path_nodes("halloween", -200.0, -176.5, "halloween", 0.0, 0.0, None),
+        None
+    );
 
     let recovered = pf
         .find_closest_walkable("halloween", -200.0, -176.5, Some(2.0))
@@ -203,15 +211,27 @@ fn test_outside_convex_hull_projects_to_boundary() {
         }
     );
 
-    // Point inside the diagonal hull whose truncated coordinate (50, 49) falls outside still recovers cleanly.
-    let diag_trunc = pf
+    // Point inside the diagonal hull stays unchanged without integer truncation rejecting (50, 49).
+    assert!(pf.is_walkable("main", 50.6, 49.6));
+    let diag_inside = pf
         .find_closest_walkable("main", 50.6, 49.6, Some(2.0))
-        .expect("expected fully walkable point near diagonal edge");
-    assert!(pf.is_walkable("main", diag_trunc.x, diag_trunc.y));
+        .expect("expected walkable point inside diagonal edge");
+    assert_eq!(
+        diag_inside,
+        SafeWalkPoint {
+            map: "main".to_string(),
+            x: 50.6,
+            y: 49.6,
+        }
+    );
     let safe = pf
-        .get_safe_walk_node("main", diag_trunc.x, diag_trunc.y, 75.0, 75.0)
-        .expect("expected safe walk from diagonal recovery point");
+        .get_safe_walk_node("main", diag_inside.x, diag_inside.y, 75.0, 75.0)
+        .expect("expected safe walk from point near diagonal edge");
     assert_eq!((safe.x, safe.y), (75.0, 75.0));
+    assert!(
+        pf.get_path_nodes("main", 50.6, 49.6, "main", 75.0, 75.0, None)
+            .is_some()
+    );
 }
 
 #[test]

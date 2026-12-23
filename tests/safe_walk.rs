@@ -47,9 +47,11 @@ fn test_safe_walk_suite() {
     assert!(pt.x > 38.0);
     assert!(pf.is_walkable("main", pt.x, pt.y));
 
-    // C. Starting inside an unwalkable wall returns None
+    // C. Starting inside an unwalkable wall (including fractional margin) returns None
     let result_inside = pf.get_safe_walk_node("main", 50.0, 0.0, 100.0, 0.0);
     assert_eq!(result_inside, None);
+    let result_fractional_inside = pf.get_safe_walk_node("main", 41.5, 0.0, 0.0, 0.0);
+    assert_eq!(result_fractional_inside, None);
 
     // D. Same start and destination point returns the start point
     let result_same = pf.get_safe_walk_node("main", 10.0, 0.0, 10.0, 0.0);

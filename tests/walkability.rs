@@ -20,12 +20,16 @@ fn test_rejects_wall_interior_points() {
     let mut pf = Pathfinder::new();
     pf.prepare_map(&g, "main").expect("prepare main");
 
+    assert!(!pf.is_walkable("main", 41.5, 0.0));
     assert!(!pf.is_walkable("main", 45.0, 0.0));
     assert!(!pf.is_walkable("main", 50.0, 0.0));
     assert!(!pf.is_walkable("main", 55.0, 0.0));
+    assert!(!pf.is_walkable("main", 58.5, 0.0));
 
     assert!(pf.is_walkable("main", 40.0, 0.0));
+    assert!(pf.is_walkable("main", 40.5, 0.0));
     assert!(pf.is_walkable("main", 60.0, 0.0));
+    assert!(pf.is_walkable("main", 59.5, 0.0));
     assert!(pf.is_walkable("main", 41.0, 0.0));
     assert!(pf.is_walkable("main", 59.0, 0.0));
 }

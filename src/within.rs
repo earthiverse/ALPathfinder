@@ -17,9 +17,7 @@ use crate::state::{Cdt, PathfinderState};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
 
 fn is_valid_within_point(grid: &Cdt, q: Point2<f32>, target: (f64, f64), radius: f64) -> bool {
-    dist_f64(point_to_f64(q), target) <= radius
-        && is_walkable_grid(grid, q.x, q.y)
-        && is_walkable_grid(grid, q.x.trunc(), q.y.trunc())
+    dist_f64(point_to_f64(q), target) <= radius && is_walkable_grid(grid, q.x, q.y)
 }
 
 fn ensure_walkable_in_disk(
@@ -214,7 +212,7 @@ impl PathfinderState {
             return None;
         }
 
-        if !is_walkable_grid(start_grid, x_from.trunc(), y_from.trunc()) {
+        if !is_walkable_grid(start_grid, x_from, y_from) {
             return None;
         }
 
@@ -466,7 +464,6 @@ fn find_direct_within_point(
     let target_t = point_to_f64(target);
     let p_arc = point_toward_target_within(from, target, radius);
     if dist_f64(point_to_f64(p_arc), target_t) <= radius as f64
-        && is_walkable_grid(grid, p_arc.x.trunc(), p_arc.y.trunc())
         && can_walk_segment_on_grid(grid, from, p_arc)
     {
         return Some((dist_f64(from_t, point_to_f64(p_arc)), p_arc));

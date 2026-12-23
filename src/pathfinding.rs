@@ -105,10 +105,9 @@ impl PathfinderState {
         }
         let grid = &map_data.grid;
 
-        let truncated_query = Point2::new(x.trunc(), y.trunc());
         let query_point = Point2::new(x, y);
 
-        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(truncated_query) {
+        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(query_point) {
             PositionInTriangulation::OnVertex(v) => {
                 if !is_walkable_vertex_handle(grid, v) {
                     return None;
@@ -150,7 +149,7 @@ impl PathfinderState {
                 if best.is_some_and(|(_, best_d2)| dist_sq >= best_d2) {
                     return;
                 }
-                if can_walk_on_map(map_data, pos, truncated_query) {
+                if can_walk_on_map(map_data, pos, query_point) {
                     *best = Some((node_index, dist_sq));
                 }
             };
@@ -208,10 +207,9 @@ impl PathfinderState {
         }
         let grid = &map_data.grid;
 
-        let truncated_query = Point2::new(x.trunc(), y.trunc());
         let query_point = Point2::new(x, y);
 
-        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(truncated_query) {
+        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(query_point) {
             PositionInTriangulation::OnVertex(v) => {
                 if !is_walkable_vertex_handle(grid, v) {
                     return Vec::new();
@@ -255,7 +253,7 @@ impl PathfinderState {
             if anchors.iter().any(|&(idx, _)| idx == node_index) {
                 return;
             }
-            if !can_walk_on_map(map_data, pos, truncated_query) {
+            if !can_walk_on_map(map_data, pos, query_point) {
                 return;
             }
             let dist = dist_points_f32(pos, query_point);
@@ -272,7 +270,7 @@ impl PathfinderState {
             let v = grid.vertex(v_handle);
             let pos = v.position();
             let node_index = v.data().node_index;
-            if pos == query_point && can_walk_on_map(map_data, pos, truncated_query) {
+            if pos == query_point && can_walk_on_map(map_data, pos, query_point) {
                 return vec![(node_index, 0.0)];
             }
             try_push(&mut anchors, &mut min_d2, node_index, pos);
