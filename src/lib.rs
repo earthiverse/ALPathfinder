@@ -15,7 +15,7 @@ mod walkability;
 mod wasm;
 mod within;
 
-use crate::state::{PathfinderState, read_state, read_state_with_topology, write_state};
+use crate::state::{MapPoint, PathfinderState, read_state, read_state_with_topology, write_state};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_APPEND_CONTENT: &'static str = r#"
@@ -163,7 +163,7 @@ impl Pathfinder {
     }
 
     pub fn get_closest_node(&self, map_name: &str, x: f32, y: f32) -> Option<NodeIndex> {
-        self.0.find_closest_node(map_name, x, y)
+        self.0.find_closest_node(MapPoint::new(map_name, x, y))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -178,12 +178,8 @@ impl Pathfinder {
         options: Option<&PathOptions>,
     ) -> Option<Vec<PathNode>> {
         self.0.get_path_nodes(
-            map_from_name,
-            x_from,
-            y_from,
-            map_to_name,
-            x_to,
-            y_to,
+            MapPoint::new(map_from_name, x_from, y_from),
+            MapPoint::new(map_to_name, x_to, y_to),
             options,
         )
     }
@@ -230,7 +226,7 @@ pub fn clear() {
 }
 
 pub fn get_closest_node(map_name: &str, x: f32, y: f32) -> Option<NodeIndex> {
-    read_state().find_closest_node(map_name, x, y)
+    read_state().find_closest_node(MapPoint::new(map_name, x, y))
 }
 
 pub fn prepare_map(g: &GData, map_name: &str) -> Option<()> {
@@ -300,12 +296,8 @@ pub fn get_path_nodes(
 
     let state = read_state_with_topology();
     state.get_path_nodes(
-        map_from_name,
-        x_from,
-        y_from,
-        map_to_name,
-        x_to,
-        y_to,
+        MapPoint::new(map_from_name, x_from, y_from),
+        MapPoint::new(map_to_name, x_to, y_to),
         options,
     )
 }

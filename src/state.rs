@@ -12,6 +12,27 @@ pub(crate) fn point_key(point: Point2<f32>) -> [u32; 2] {
     [(point.x + 0.0).to_bits(), (point.y + 0.0).to_bits()]
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MapPoint<'a> {
+    pub(crate) map: &'a str,
+    pub(crate) point: Point2<f32>,
+}
+
+impl<'a> MapPoint<'a> {
+    #[inline]
+    pub(crate) fn new(map: &'a str, x: f32, y: f32) -> Self {
+        Self {
+            map,
+            point: Point2::new(x, y),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_finite(self) -> bool {
+        self.point.x.is_finite() && self.point.y.is_finite()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CdtVertex {
     pub(crate) point: Point2<f32>,
