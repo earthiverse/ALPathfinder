@@ -847,3 +847,84 @@ fn test_off_vertex_start_picks_shorter_within_detour() {
     assert!(path[0].y < 0.0);
     assert!(path_walk_length(&path, (0.0, 0.0)) < 130.0);
 }
+
+#[test]
+fn test_leave_start_beats_local_door_detour_within() {
+    let mut g = GData::default();
+
+    // Starting at x = 2000 on cyberland is far from spawn 0 and right next to a slow detour door,
+    // while leaving immediately reaches main spawn 0 in 0.812s
+    let cyber_map = GMap {
+        spawns: vec![[-2000.0, 0.0], [2000.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 2000.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "detour".to_string(),
+            spawn_to: 0,
+            spawn_from: 1,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("cyberland".to_string(), cyber_map);
+    g.geometry.insert(
+        "cyberland".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[-2200, -200, 200], [2200, -200, 200]]),
+            ..Default::default()
+        },
+    );
+
+    let detour_map = GMap {
+        spawns: vec![[0.0, 0.0], [1000.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 1000.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "main".to_string(),
+            spawn_to: 0,
+            spawn_from: 1,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("detour".to_string(), detour_map);
+    g.geometry
+        .insert("detour".to_string(), GGeometry::default());
+
+    let main_map = GMap {
+        spawns: vec![[0.0, 0.0], [100.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[50, -100, 100]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let opts = PathOptions {
+        speed: Some(50.0),
+        avoid_town: Some(true),
+        get_within: Some(15.0),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("cyberland", 1995.0, 0.0, "main", 50.0, 0.0, Some(&opts))
+        .expect("Expected immediate leave path within wall radius on main");
+    assert_eq!(path[0].map, "main");
+    assert_eq!(path[0].method, "leave");
+    assert!(path.iter().all(|n| n.map != "detour"));
+    let last = path.last().unwrap();
+    assert!(dist(last.x, last.y, 50.0, 0.0) <= 15.0 + 1e-4);
+}

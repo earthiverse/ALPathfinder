@@ -1,4 +1,3 @@
-use petgraph::graph::NodeIndex;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use spade::handles::{FixedFaceHandle, InnerTag};
 use spade::{Point2, PositionInTriangulation, Triangulation};
@@ -325,9 +324,10 @@ impl PathfinderState {
             return None;
         }
 
-        // Graph search and town-warp comparison
-        let start_anchors = self.find_walkable_anchors(from);
-        if start_anchors.is_empty() {
+        // Single-pass graph search across walk anchors, initial town warp, and map leave
+        let starts =
+            self.collect_search_starts(from, start_map_id, opts.base_speed, opts.is_town_avoided);
+        if starts.is_empty() {
             return direct_best.map(|(_, pt)| {
                 vec![move_node(MapPoint {
                     map: to.map,
@@ -336,10 +336,6 @@ impl PathfinderState {
             });
         }
 
-        let walk_starts: Vec<(NodeIndex, f32)> = start_anchors
-            .into_iter()
-            .map(|(idx, dist)| (idx, dist / opts.base_speed))
-            .collect();
         let is_bank_endpoint = self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
         let cost_rules = TravelCostRules {
             base_speed: opts.base_speed,
@@ -357,21 +353,6 @@ impl PathfinderState {
             no_town_map_id: Some(start_map_id),
         };
 
-        let finalize_candidate = |nodes: &[NodeIndex],
-                                  goal_point: Point2<f32>,
-                                  has_initial_town_warp: bool|
-         -> (f32, Vec<PathNode>) {
-            let goal = MapPoint {
-                map: to.map,
-                point: goal_point,
-            };
-            let built = build_path(self, nodes, goal, cost_rules, has_initial_town_warp);
-            let simplified = simplify_path(self, &built, from);
-            let refined = refine_within_path(end_grid, simplified, &walkable_faces, to, radius);
-            let cost = path_travel_cost(self, &refined, from, cost_rules);
-            (cost, refined)
-        };
-
         let mut best_candidate: Option<(f32, Vec<PathNode>)> = direct_best.map(|(cost, pt)| {
             (
                 cost,
@@ -382,43 +363,31 @@ impl PathfinderState {
             )
         });
 
-        let walk_search = self.astar_multi(
-            &walk_starts,
+        if let Some(search) = self.astar_multi(
+            &starts,
             &heuristic_target,
             &avoided_map_vec,
             &terminal_goals,
-        );
-        if let Some((_raw_cost, ref walk_nodes, goal_point)) = walk_search {
-            let (walk_cost, walk_path) = finalize_candidate(walk_nodes, goal_point, false);
+        ) {
+            let goal = MapPoint {
+                map: to.map,
+                point: search.goal_point,
+            };
+            let built = build_path(
+                self,
+                &search.nodes,
+                goal,
+                cost_rules,
+                search.has_initial_town_warp,
+            );
+            let simplified = simplify_path(self, &built, from);
+            let refined = refine_within_path(end_grid, simplified, &walkable_faces, to, radius);
+            let candidate_cost = path_travel_cost(self, &refined, from, cost_rules);
             if best_candidate
                 .as_ref()
-                .is_none_or(|(best_cost, _)| walk_cost < *best_cost)
+                .is_none_or(|(best_cost, _)| candidate_cost < *best_cost)
             {
-                best_candidate = Some((walk_cost, walk_path));
-            }
-        }
-
-        if !opts.is_town_avoided
-            && let Some(town_spawn) = self.map_by_id(start_map_id).and_then(|m| m.town_spawn)
-        {
-            let cur_cost = best_candidate.as_ref().map(|(c, _)| *c).unwrap_or(f32::MAX);
-            if TOWN_WARP_COST < cur_cost {
-                let town_search = if walk_starts.len() == 1 && walk_starts[0].0 == town_spawn {
-                    walk_search
-                } else {
-                    self.astar_multi(
-                        &[(town_spawn, 0.0)],
-                        &heuristic_target,
-                        &avoided_map_vec,
-                        &terminal_goals,
-                    )
-                };
-                if let Some((_from_town_cost, town_nodes, goal_point)) = town_search {
-                    let (town_cost, town_path) = finalize_candidate(&town_nodes, goal_point, true);
-                    if town_cost < cur_cost {
-                        best_candidate = Some((town_cost, town_path));
-                    }
-                }
+                best_candidate = Some((candidate_cost, refined));
             }
         }
 

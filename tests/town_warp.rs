@@ -1,4 +1,4 @@
-use alpathfinder::g::{GData, GGeometry, GMap};
+use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
 use alpathfinder::{PathNode, PathOptions, Pathfinder};
 
 #[test]
@@ -288,4 +288,88 @@ fn test_off_vertex_walk_beats_town_warp() {
         (path.last().unwrap().x, path.last().unwrap().y),
         (100.0, -20.0)
     );
+}
+
+#[test]
+fn test_cross_map_town_warp_beats_nearby_detour_door() {
+    let mut g = GData::default();
+
+    // Starting at x = 1000 sits next to a slow detour door, while town spawn at (0, 0) sits on a direct goal door
+    let start_map = GMap {
+        spawns: vec![[0.0, 0.0], [1000.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "goal".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+            GDoor {
+                x: 1000.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "detour".to_string(),
+                spawn_to: 0,
+                spawn_from: 1,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("start_map".to_string(), start_map);
+    g.geometry.insert(
+        "start_map".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[-200, -200, 200], [1200, -200, 200]]),
+            ..Default::default()
+        },
+    );
+
+    let detour_map = GMap {
+        spawns: vec![[0.0, 0.0], [800.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 800.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "goal".to_string(),
+            spawn_to: 0,
+            spawn_from: 1,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("detour".to_string(), detour_map);
+    g.geometry
+        .insert("detour".to_string(), GGeometry::default());
+
+    let goal_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("goal".to_string(), goal_map);
+    g.geometry.insert("goal".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let opts = PathOptions {
+        speed: Some(50.0),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("start_map", 990.0, 0.0, "goal", 0.0, 0.0, Some(&opts))
+        .expect("Expected cross-map path via initial town warp");
+    assert_eq!(path[0].map, "start_map");
+    assert_eq!(path[0].method, "town");
+    assert_eq!(path[1].map, "goal");
+    assert_eq!(path[1].method, "door");
 }

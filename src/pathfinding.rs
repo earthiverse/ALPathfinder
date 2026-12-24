@@ -18,10 +18,23 @@ const NO_PARENT: u32 = u32::MAX;
 const VIRTUAL_GOAL: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct SearchStart {
+    pub(crate) node: NodeIndex,
+    pub(crate) cost: f32,
+    pub(crate) is_town_warp: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct TerminalGoal {
     pub(crate) node: NodeIndex,
     pub(crate) cost: f32,
     pub(crate) point: Point2<f32>,
+}
+
+pub(crate) struct AstarResult {
+    pub(crate) nodes: Vec<NodeIndex>,
+    pub(crate) goal_point: Point2<f32>,
+    pub(crate) has_initial_town_warp: bool,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -61,6 +74,7 @@ struct AstarScratch {
     seen_generation: Vec<u32>,
     g_scores: Vec<f32>,
     came_from: Vec<u32>,
+    started_with_town: Vec<bool>,
     goal_generation: Vec<u32>,
     goal_costs: Vec<f32>,
     goal_points: Vec<Point2<f32>>,
@@ -73,6 +87,7 @@ impl AstarScratch {
             self.seen_generation.resize(node_bound, 0);
             self.g_scores.resize(node_bound, 0.0);
             self.came_from.resize(node_bound, NO_PARENT);
+            self.started_with_town.resize(node_bound, false);
             self.goal_generation.resize(node_bound, 0);
             self.goal_costs.resize(node_bound, 0.0);
             self.goal_points.resize(node_bound, Point2::new(0.0, 0.0));
@@ -380,13 +395,60 @@ impl PathfinderState {
         anchors
     }
 
+    pub(crate) fn collect_search_starts(
+        &self,
+        from: MapPoint<'_>,
+        start_map_id: usize,
+        base_speed: f32,
+        is_town_avoided: bool,
+    ) -> Vec<SearchStart> {
+        let start_anchors = self.find_walkable_anchors(from);
+        if start_anchors.is_empty() {
+            return Vec::new();
+        }
+
+        let mut starts: Vec<SearchStart> = Vec::with_capacity(start_anchors.len() + 2);
+        for (node, dist) in start_anchors {
+            starts.push(SearchStart {
+                node,
+                cost: dist / base_speed,
+                is_town_warp: false,
+            });
+        }
+
+        if let Some(map_data) = self.map_by_id(start_map_id) {
+            if !is_town_avoided && let Some(town_spawn) = map_data.town_spawn {
+                starts.push(SearchStart {
+                    node: town_spawn,
+                    cost: TOWN_WARP_COST,
+                    is_town_warp: true,
+                });
+            }
+
+            let leave_hub = map_data
+                .outgoing_links
+                .iter()
+                .find_map(|link| matches!(link.edge, Edge::Leave(_)).then_some(link.hub_node));
+            if let Some(hub_node) = leave_hub {
+                // Seed leave directly from the start map so leaving never pays a walk to spawn 0
+                starts.push(SearchStart {
+                    node: hub_node,
+                    cost: 0.0,
+                    is_town_warp: false,
+                });
+            }
+        }
+
+        starts
+    }
+
     pub(crate) fn astar_multi(
         &self,
-        starts: &[(NodeIndex, f32)],
+        starts: &[SearchStart],
         heuristic_target: &HeuristicTarget,
         avoided_map_vec: &[bool],
         terminal_goals: &[TerminalGoal],
-    ) -> Option<(f32, Vec<NodeIndex>, Point2<f32>)> {
+    ) -> Option<AstarResult> {
         if starts.is_empty() || terminal_goals.is_empty() {
             return None;
         }
@@ -423,18 +485,20 @@ impl PathfinderState {
                 return None;
             }
 
-            for &(start_idx, initial_g) in starts {
-                let idx = start_idx.index();
+            for start in starts {
+                let idx = start.node.index();
                 if idx >= node_bound {
                     continue;
                 }
-                if scratch.seen_generation[idx] != generation || initial_g < scratch.g_scores[idx] {
+                if scratch.seen_generation[idx] != generation || start.cost < scratch.g_scores[idx]
+                {
                     scratch.seen_generation[idx] = generation;
-                    scratch.g_scores[idx] = initial_g;
+                    scratch.g_scores[idx] = start.cost;
                     scratch.came_from[idx] = NO_PARENT;
+                    scratch.started_with_town[idx] = start.is_town_warp;
                     scratch.open.push(QueueState {
-                        f_score: initial_g + heuristic_fn(start_idx),
-                        g_score: initial_g,
+                        f_score: start.cost + heuristic_fn(start.node),
+                        g_score: start.cost,
                         node_raw: idx as u32,
                     });
                 }
@@ -453,15 +517,22 @@ impl PathfinderState {
                     }
                     let goal_node = best_goal_parent?;
                     let goal_point = scratch.goal_points[goal_node.index()];
-                    let mut path = Vec::new();
+                    let mut nodes = Vec::new();
                     let mut cur_raw = goal_node.index() as u32;
+                    let mut root_idx = goal_node.index();
                     while cur_raw != NO_PARENT {
                         let cur_idx = cur_raw as usize;
-                        path.push(NodeIndex::new(cur_idx));
+                        root_idx = cur_idx;
+                        nodes.push(NodeIndex::new(cur_idx));
                         cur_raw = scratch.came_from[cur_idx];
                     }
-                    path.reverse();
-                    return Some((g_score, path, goal_point));
+                    let has_initial_town_warp = scratch.started_with_town[root_idx];
+                    nodes.reverse();
+                    return Some(AstarResult {
+                        nodes,
+                        goal_point,
+                        has_initial_town_warp,
+                    });
                 }
 
                 let u_idx = node_raw as usize;
@@ -492,11 +563,12 @@ impl PathfinderState {
                         continue;
                     }
                     let v = edge.target();
-                    if avoided_map_vec
-                        .get(graph[v].map_id)
-                        .copied()
-                        .unwrap_or(false)
-                    {
+                    let v_map_id = graph[v].map_id;
+                    if avoided_map_vec.get(v_map_id).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    if !self.is_map_reachable(v_map_id, heuristic_target.map_id) {
+                        // Skip dead-end maps that have no route to the destination map
                         continue;
                     }
 
@@ -720,8 +792,13 @@ impl PathfinderState {
             return None;
         }
 
-        let start_anchors = self.find_walkable_anchors(from);
-        if start_anchors.is_empty() {
+        let starts = self.collect_search_starts(
+            from,
+            start_map_id,
+            resolved.base_speed,
+            resolved.is_town_avoided,
+        );
+        if starts.is_empty() {
             return best_candidate.map(|(_, path)| path);
         }
         let end_anchors = self.find_walkable_anchors(to);
@@ -729,10 +806,6 @@ impl PathfinderState {
             return best_candidate.map(|(_, path)| path);
         }
 
-        let walk_starts: Vec<(NodeIndex, f32)> = start_anchors
-            .into_iter()
-            .map(|(idx, dist)| (idx, dist / resolved.base_speed))
-            .collect();
         let terminal_goals: Vec<TerminalGoal> = end_anchors
             .into_iter()
             .map(|(node, dist)| TerminalGoal {
@@ -759,55 +832,27 @@ impl PathfinderState {
             no_town_map_id: Some(start_map_id),
         };
 
-        // Build and score the simplified walk path across all visible start and target anchors
-        let walk_search = self.astar_multi(
-            &walk_starts,
+        // Run one multi-source search covering walk anchors, initial town warp, and map leave
+        if let Some(search) = self.astar_multi(
+            &starts,
             &heuristic_target,
             &avoided_map_vec,
             &terminal_goals,
-        );
-        if let Some((_raw_cost, ref walk_nodes, _)) = walk_search {
-            let built = build_path(self, walk_nodes, to, cost_rules, false);
+        ) {
+            let built = build_path(
+                self,
+                &search.nodes,
+                to,
+                cost_rules,
+                search.has_initial_town_warp,
+            );
             let simplified = simplify_path(self, &built, from);
-            let walk_cost = path_travel_cost(self, &simplified, from, cost_rules);
+            let candidate_cost = path_travel_cost(self, &simplified, from, cost_rules);
             if best_candidate
                 .as_ref()
-                .is_none_or(|(best_cost, _)| walk_cost < *best_cost)
+                .is_none_or(|(best_cost, _)| candidate_cost < *best_cost)
             {
-                best_candidate = Some((walk_cost, simplified));
-            }
-        }
-
-        // Compare town warping directly from the caller's start coordinates against the simplified walk
-        if !resolved.is_town_avoided
-            && let Some(town_spawn) = self.map_by_id(start_map_id).and_then(|m| m.town_spawn)
-        {
-            let cur_best_cost = best_candidate
-                .as_ref()
-                .map(|(cost, _)| *cost)
-                .unwrap_or(f32::MAX);
-
-            if TOWN_WARP_COST < cur_best_cost {
-                let town_nodes_opt = if walk_starts.len() == 1 && walk_starts[0].0 == town_spawn {
-                    walk_search.map(|(_, nodes, _)| nodes)
-                } else {
-                    self.astar_multi(
-                        &[(town_spawn, 0.0)],
-                        &heuristic_target,
-                        &avoided_map_vec,
-                        &terminal_goals,
-                    )
-                    .map(|(_, nodes, _)| nodes)
-                };
-
-                if let Some(town_nodes) = town_nodes_opt {
-                    let built = build_path(self, &town_nodes, to, cost_rules, true);
-                    let simplified = simplify_path(self, &built, from);
-                    let town_cost = path_travel_cost(self, &simplified, from, cost_rules);
-                    if town_cost < cur_best_cost {
-                        best_candidate = Some((town_cost, simplified));
-                    }
-                }
+                best_candidate = Some((candidate_cost, simplified));
             }
         }
 
