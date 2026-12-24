@@ -5,7 +5,7 @@ use serde_wasm_bindgen::from_value;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsError, JsValue};
 
-use crate::g::{GGeometry, GMap, GNpc};
+use crate::g::{GGeometry, GMap};
 use crate::prepare::has_transporter_npc;
 
 #[wasm_bindgen]
@@ -21,6 +21,110 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = Array, js_name = isArray)]
     fn js_is_array(value: &JsValue) -> bool;
+}
+
+#[wasm_bindgen(inline_js = r#"
+function packLineArray(lines, label, out, offset) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!Array.isArray(line) || line.length !== 3) {
+      throw new TypeError(`Expected ${label} entry to be a 3-element array`);
+    }
+    const a = line[0];
+    const b = line[1];
+    const c = line[2];
+    if (!Number.isInteger(a) || !Number.isInteger(b) || !Number.isInteger(c)) {
+      throw new TypeError(`Expected ${label} coordinates to be integers`);
+    }
+    if (
+      a < -2147483648 || a > 2147483647 ||
+      b < -2147483648 || b > 2147483647 ||
+      c < -2147483648 || c > 2147483647
+    ) {
+      throw new RangeError(`${label} coordinate out of 32-bit integer range`);
+    }
+    out[offset++] = a;
+    out[offset++] = b;
+    out[offset++] = c;
+  }
+  return offset;
+}
+
+export function packGeometryLines(geom) {
+  if (geom === null || typeof geom !== "object" || Array.isArray(geom)) {
+    throw new TypeError("Expected geometry to be an object");
+  }
+  const xLines = Object.hasOwn(geom, "x_lines") ? geom.x_lines : undefined;
+  const yLines = Object.hasOwn(geom, "y_lines") ? geom.y_lines : undefined;
+  if (xLines !== undefined && xLines !== null && !Array.isArray(xLines)) {
+    throw new TypeError("Expected geometry.x_lines to be an array");
+  }
+  if (yLines !== undefined && yLines !== null && !Array.isArray(yLines)) {
+    throw new TypeError("Expected geometry.y_lines to be an array");
+  }
+  const xLen = xLines ? xLines.length : 0;
+  const yLen = yLines ? yLines.length : 0;
+  const out = new Int32Array(2 + (xLen + yLen) * 3);
+  out[0] = xLen;
+  out[1] = yLen;
+  let offset = 2;
+  if (xLines) {
+    offset = packLineArray(xLines, "geometry.x_lines", out, offset);
+  }
+  if (yLines) {
+    packLineArray(yLines, "geometry.y_lines", out, offset);
+  }
+  return out;
+}
+
+export function pickMapFields(map) {
+  if (map === null || typeof map !== "object" || Array.isArray(map)) {
+    throw new TypeError("Expected map to be an object");
+  }
+  const out = {};
+  if (Object.hasOwn(map, "name") && map.name !== undefined && map.name !== null) {
+    out.name = map.name;
+  }
+  if (Object.hasOwn(map, "ignore") && map.ignore !== undefined && map.ignore !== null) {
+    out.ignore = map.ignore;
+  }
+  if (Object.hasOwn(map, "spawns") && map.spawns !== undefined && map.spawns !== null) {
+    out.spawns = map.spawns;
+  }
+  if (Object.hasOwn(map, "doors") && map.doors !== undefined && map.doors !== null) {
+    out.doors = map.doors;
+  }
+  if (Object.hasOwn(map, "npcs") && map.npcs !== undefined && map.npcs !== null) {
+    if (!Array.isArray(map.npcs)) {
+      throw new TypeError("Expected map.npcs to be an array");
+    }
+    const transporters = [];
+    for (let i = 0; i < map.npcs.length; i++) {
+      const npc = map.npcs[i];
+      if (npc !== null && typeof npc === "object" && npc.id === "transporter") {
+        const slim = { id: "transporter" };
+        if (npc.position !== undefined && npc.position !== null) {
+          slim.position = npc.position;
+        }
+        if (npc.positions !== undefined && npc.positions !== null) {
+          slim.positions = npc.positions;
+        }
+        transporters.push(slim);
+      }
+    }
+    if (transporters.length > 0) {
+      out.npcs = transporters;
+    }
+  }
+  return out;
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = packGeometryLines, catch)]
+    fn js_pack_geometry_lines(geom: &JsValue) -> Result<Vec<i32>, JsValue>;
+
+    #[wasm_bindgen(js_name = pickMapFields, catch)]
+    fn js_pick_map_fields(map: &JsValue) -> Result<JsValue, JsValue>;
 }
 
 pub(crate) struct SingleMapInputs {
@@ -82,6 +186,52 @@ pub(crate) fn get_own_property(target: &JsValue, key: &str) -> Result<Option<JsV
     Ok(Some(value))
 }
 
+fn decode_packed_geometry(packed: &[i32]) -> Result<GGeometry, JsValue> {
+    if packed.len() < 2 {
+        return Err(JsValue::from(JsError::new(
+            "Invalid packed geometry buffer",
+        )));
+    }
+    let x_len = usize::try_from(packed[0])
+        .map_err(|_| JsValue::from(JsError::new("Invalid x_lines count")))?;
+    let y_len = usize::try_from(packed[1])
+        .map_err(|_| JsValue::from(JsError::new("Invalid y_lines count")))?;
+    let expected_len = x_len
+        .checked_add(y_len)
+        .and_then(|n| n.checked_mul(3))
+        .and_then(|n| n.checked_add(2))
+        .ok_or_else(|| JsValue::from(JsError::new("Packed geometry size overflow")))?;
+    if packed.len() != expected_len {
+        return Err(JsValue::from(JsError::new(
+            "Packed geometry length mismatch",
+        )));
+    }
+
+    let x_end = 2 + x_len * 3;
+    let x_lines = (x_len > 0).then(|| packed[2..x_end].as_chunks::<3>().0.to_vec());
+    let y_lines = (y_len > 0).then(|| packed[x_end..].as_chunks::<3>().0.to_vec());
+
+    Ok(GGeometry {
+        x_lines,
+        y_lines,
+        ..Default::default()
+    })
+}
+
+fn extract_map_and_geometry(
+    map_js: &JsValue,
+    geom_js: &JsValue,
+) -> Result<(GMap, GGeometry), JsValue> {
+    let slim_map_js = js_pick_map_fields(map_js)?;
+    let map: GMap = from_value(slim_map_js).map_err(JsValue::from)?;
+
+    // Pack wall lines into a single Int32Array in JS to avoid per-line Serde boundary crossings
+    let packed_geom = js_pack_geometry_lines(geom_js)?;
+    let geometry = decode_packed_geometry(&packed_geom)?;
+
+    Ok((map, geometry))
+}
+
 pub(crate) fn extract_transporter_places(
     npcs_js: &JsValue,
 ) -> Result<Option<HashMap<String, u8>>, JsValue> {
@@ -91,8 +241,12 @@ pub(crate) fn extract_transporter_places(
     let Some(transporter_js) = get_own_property(npcs_js, "transporter")? else {
         return Ok(None);
     };
-    let npc: GNpc = from_value(transporter_js).map_err(JsValue::from)?;
-    Ok(npc.places)
+    ensure_plain_object(&transporter_js, "G.npcs.transporter")?;
+    let Some(places_js) = get_own_property(&transporter_js, "places")? else {
+        return Ok(None);
+    };
+    let places: HashMap<String, u8> = from_value(places_js).map_err(JsValue::from)?;
+    Ok(Some(places))
 }
 
 pub(crate) fn extract_single_map(
@@ -108,8 +262,7 @@ pub(crate) fn extract_single_map(
         return Ok(None);
     };
 
-    let map: GMap = from_value(map_js).map_err(JsValue::from)?;
-    let geometry: GGeometry = from_value(map_geom_js).map_err(JsValue::from)?;
+    let (map, geometry) = extract_map_and_geometry(&map_js, &map_geom_js)?;
 
     let transporter_places = if has_transporter_npc(&map) {
         extract_transporter_places(&containers.npcs_js)?
@@ -159,8 +312,7 @@ pub(crate) fn extract_prepared_world(
             continue;
         };
 
-        let map: GMap = from_value(map_js).map_err(JsValue::from)?;
-        let geometry: GGeometry = from_value(geom_js).map_err(JsValue::from)?;
+        let (map, geometry) = extract_map_and_geometry(&map_js, &geom_js)?;
         maps.push((map_name, map, geometry));
     }
 
