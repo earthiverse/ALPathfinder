@@ -69,6 +69,43 @@ fn test_single_door_deserialize() {
     assert!(err.is_err());
 }
 
+#[test]
+fn test_gdata_deserializes_live_coordinate_tuples_and_minimal_fields() {
+    let json = r#"{
+        "maps": {
+            "main": {
+                "spawns": [[0, 0, 0, 100], [-85.5, -389.25, 3]],
+                "npcs": [
+                    { "id": "fisherman", "position": [-1572, 552, 1] },
+                    { "id": "pvp", "positions": [[325, 499, 1], [10, 20]] }
+                ]
+            }
+        },
+        "geometry": {
+            "main": {
+                "x_lines": [[100, -50, 50]]
+            }
+        }
+    }"#;
+
+    let g: GData = serde_json::from_str(json).expect("Should deserialize live-shaped GData");
+    let main = &g.maps["main"];
+    assert_eq!(main.name, "");
+    assert!(main.doors.is_empty());
+    assert_eq!(main.spawns.as_ref(), &[[0.0, 0.0], [-85.5, -389.25]]);
+
+    let npcs = main.npcs.as_ref().expect("Expected npcs");
+    assert_eq!(npcs[0].position, Some([-1572.0, 552.0]));
+    assert_eq!(
+        npcs[1].positions.as_deref(),
+        Some(&[[325.0, 499.0], [10.0, 20.0]][..])
+    );
+
+    // Reject coordinate arrays shorter than 2 elements
+    let short_spawn = r#"{ "spawns": [[10.0]] }"#;
+    assert!(serde_json::from_str::<GMap>(short_spawn).is_err());
+}
+
 fn build_key_door_world() -> GData {
     let mut g = GData::default();
 
