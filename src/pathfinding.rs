@@ -6,11 +6,12 @@ use spade::{FloatTriangulation, Point2, PositionInTriangulation, Triangulation};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::ops::Range;
 
 use crate::geometry::dist_points_f32;
 use crate::state::{
-    BANK_PENALTY, DEFAULT_SPEED, DOOR_COST, ENTER_COST, Edge, LEAVE_COST, MapData, MapPoint, Node,
-    PathfinderState, TOWN_WARP_COST, TRANSPORT_COST,
+    BANK_PENALTY, DEFAULT_SPEED, DOOR_COST, ENTER_COST, Edge, ExitReach, KeyGate, LEAVE_COST,
+    MapData, MapPoint, Node, PathfinderState, TOWN_WARP_COST, TRANSPORT_COST,
 };
 use crate::walkability::{can_walk_on_map, is_walkable_face_handle, is_walkable_vertex_handle};
 use crate::{PathMethod, PathNode, PathOptions};
@@ -126,10 +127,474 @@ thread_local! {
 }
 
 #[derive(Clone, Copy)]
-struct HeuristicTarget<'a> {
-    map_id: usize,
-    point: Point2<f32>,
-    radius: f32,
+struct ActiveExit {
+    reach: ExitReach,
+    after_exit_cost: f32,
+}
+
+#[derive(Clone)]
+struct MapHeuristic {
+    is_reachable: bool,
+    town_bound: f32,
+    min_exit_base: f32,
+    exits: Range<usize>,
+}
+
+impl Default for MapHeuristic {
+    fn default() -> Self {
+        Self {
+            is_reachable: false,
+            town_bound: f32::INFINITY,
+            min_exit_base: f32::INFINITY,
+            exits: 0..0,
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+struct SpawnQueueEntry {
+    cost: f32,
+    slot: usize,
+}
+
+impl PartialEq for SpawnQueueEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for SpawnQueueEntry {}
+
+impl Ord for SpawnQueueEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .cost
+            .total_cmp(&self.cost)
+            .then_with(|| self.slot.cmp(&other.slot))
+    }
+}
+
+impl PartialOrd for SpawnQueueEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+struct QueryHeuristic {
+    target_map_id: usize,
+    target_point: Point2<f32>,
+    target_radius: f32,
+    inv_speed: f32,
+    maps: Vec<MapHeuristic>,
+    active_exits: Vec<ActiveExit>,
+    pre_exit_exits: Vec<ActiveExit>,
+}
+
+impl QueryHeuristic {
+    fn build(
+        state: &PathfinderState,
+        endpoints: ResolvedEndpoints<'_>,
+        radius: f32,
+        rules: &SearchRules<'_>,
+        avoided_map_vec: &[bool],
+    ) -> Self {
+        let map_count = state.maps.len();
+        let inv_speed = 1.0 / rules.base_speed;
+        let target_map_id = endpoints.end_map_id;
+        let target_point = endpoints.to.point;
+        let is_bank_endpoint = rules.is_bank_endpoint;
+        let can_use_town = rules.can_use_town;
+        let no_town_map_id = rules.no_town_map_id;
+        let allowed_keys = rules.allowed_keys;
+
+        // Lay out all loaded maps' spawns in flat arrays for a fast reverse Dijkstra pass
+        let mut spawn_offsets = vec![0usize; map_count];
+        let mut spawn_counts = vec![0usize; map_count];
+        let mut spawn_points: Vec<Point2<f32>> = Vec::new();
+        let mut spawn_map_ids: Vec<usize> = Vec::new();
+
+        for (map_id, map_opt) in state.maps.iter().enumerate() {
+            spawn_offsets[map_id] = spawn_points.len();
+            if avoided_map_vec.get(map_id).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(map_data) = map_opt else {
+                continue;
+            };
+            spawn_counts[map_id] = map_data.spawn_nodes.len();
+            for &node_idx in &map_data.spawn_nodes {
+                spawn_points.push(state.graph[node_idx].point);
+                spawn_map_ids.push(map_id);
+            }
+        }
+
+        let total_spawns = spawn_points.len();
+        let mut incoming: Vec<Vec<(usize, usize)>> = vec![Vec::new(); total_spawns];
+        for (from_map_id, map_opt) in state.maps.iter().enumerate() {
+            if avoided_map_vec.get(from_map_id).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(map_data) = map_opt else {
+                continue;
+            };
+            for (exit_idx, exit) in map_data.exits.iter().enumerate() {
+                if exit.target_map_id >= map_count
+                    || avoided_map_vec
+                        .get(exit.target_map_id)
+                        .copied()
+                        .unwrap_or(false)
+                    || exit.target_spawn >= spawn_counts[exit.target_map_id]
+                    || !exit.key_gate.is_allowed(allowed_keys)
+                {
+                    continue;
+                }
+                let dest_slot = spawn_offsets[exit.target_map_id] + exit.target_spawn;
+                incoming[dest_slot].push((from_map_id, exit_idx));
+            }
+        }
+
+        // Seed reverse Dijkstra from every spawn on the target map using Euclidean walk lower bounds
+        let mut spawn_dist = vec![f32::INFINITY; total_spawns];
+        let mut heap: BinaryHeap<SpawnQueueEntry> = BinaryHeap::new();
+
+        let walk_to_disk = |pt: Point2<f32>| -> f32 {
+            (dist_points_f32(pt, target_point) - radius).max(0.0) * inv_speed
+        };
+
+        if target_map_id < map_count
+            && !avoided_map_vec.get(target_map_id).copied().unwrap_or(false)
+        {
+            let start_slot = spawn_offsets[target_map_id];
+            let count = spawn_counts[target_map_id];
+            for slot in start_slot..start_slot + count {
+                let cost = walk_to_disk(spawn_points[slot]);
+                spawn_dist[slot] = cost;
+                heap.push(SpawnQueueEntry { cost, slot });
+            }
+        }
+
+        while let Some(SpawnQueueEntry { cost: d_to, slot }) = heap.pop() {
+            if d_to > spawn_dist[slot] {
+                continue;
+            }
+            let to_map_id = spawn_map_ids[slot];
+            let to_point = spawn_points[slot];
+            let to_local_spawn = slot - spawn_offsets[to_map_id];
+
+            // Relax other spawns on the same map via direct Euclidean walk or town warp to spawn 0
+            let can_town_to_slot = to_local_spawn == 0
+                && can_use_town
+                && no_town_map_id != Some(to_map_id)
+                && state
+                    .map_by_id(to_map_id)
+                    .is_some_and(|m| m.town_spawn.is_some());
+            let map_start = spawn_offsets[to_map_id];
+            let map_end = map_start + spawn_counts[to_map_id];
+            for from_slot in map_start..map_end {
+                if from_slot == slot {
+                    continue;
+                }
+                let walk = dist_points_f32(spawn_points[from_slot], to_point) * inv_speed;
+                let step = if can_town_to_slot {
+                    walk.min(TOWN_WARP_COST)
+                } else {
+                    walk
+                };
+                let next = d_to + step;
+                if next < spawn_dist[from_slot] {
+                    spawn_dist[from_slot] = next;
+                    heap.push(SpawnQueueEntry {
+                        cost: next,
+                        slot: from_slot,
+                    });
+                }
+            }
+
+            // Relax spawns on maps that have an allowed exit landing on this spawn
+            for &(from_map_id, exit_idx) in &incoming[slot] {
+                let Some(from_map) = state.map_by_id(from_map_id) else {
+                    continue;
+                };
+                let exit = &from_map.exits[exit_idx];
+                let penalty = if !is_bank_endpoint && exit.has_bank_penalty {
+                    BANK_PENALTY
+                } else {
+                    0.0
+                };
+                let after_exit = exit.cost + penalty + d_to;
+                let from_start = spawn_offsets[from_map_id];
+                let from_end = from_start + spawn_counts[from_map_id];
+                for from_slot in from_start..from_end {
+                    let reach_walk =
+                        exit.reach.min_walk_distance(spawn_points[from_slot]) * inv_speed;
+                    let next = after_exit + reach_walk;
+                    if next < spawn_dist[from_slot] {
+                        spawn_dist[from_slot] = next;
+                        heap.push(SpawnQueueEntry {
+                            cost: next,
+                            slot: from_slot,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Precompute per-map sorted active exits, town warp bounds, and reachability flags
+        let mut maps = vec![MapHeuristic::default(); map_count];
+        let mut active_exits: Vec<ActiveExit> = Vec::new();
+
+        for (map_id, map_opt) in state.maps.iter().enumerate() {
+            if avoided_map_vec.get(map_id).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(map_data) = map_opt else {
+                continue;
+            };
+            let exits_start = active_exits.len();
+            for exit in &map_data.exits {
+                if exit.target_map_id >= map_count
+                    || avoided_map_vec
+                        .get(exit.target_map_id)
+                        .copied()
+                        .unwrap_or(false)
+                    || exit.target_spawn >= spawn_counts[exit.target_map_id]
+                    || !exit.key_gate.is_allowed(allowed_keys)
+                {
+                    continue;
+                }
+                let dest_slot = spawn_offsets[exit.target_map_id] + exit.target_spawn;
+                let rem = spawn_dist[dest_slot];
+                if rem.is_infinite() {
+                    continue;
+                }
+                let penalty = if !is_bank_endpoint && exit.has_bank_penalty {
+                    BANK_PENALTY
+                } else {
+                    0.0
+                };
+                active_exits.push(ActiveExit {
+                    reach: exit.reach,
+                    after_exit_cost: exit.cost + penalty + rem,
+                });
+            }
+            let exits_end = active_exits.len();
+            active_exits[exits_start..exits_end]
+                .sort_unstable_by(|a, b| a.after_exit_cost.total_cmp(&b.after_exit_cost));
+
+            let min_exit_base = if exits_start < exits_end {
+                active_exits[exits_start].after_exit_cost
+            } else {
+                f32::INFINITY
+            };
+            let town_bound = if can_use_town
+                && no_town_map_id != Some(map_id)
+                && map_data.town_spawn.is_some()
+                && spawn_counts[map_id] > 0
+            {
+                let d0 = spawn_dist[spawn_offsets[map_id]];
+                if d0.is_finite() {
+                    TOWN_WARP_COST + d0
+                } else {
+                    f32::INFINITY
+                }
+            } else {
+                f32::INFINITY
+            };
+            let is_reachable = map_id == target_map_id || min_exit_base.is_finite();
+
+            maps[map_id] = MapHeuristic {
+                is_reachable,
+                town_bound,
+                min_exit_base,
+                exits: exits_start..exits_end,
+            };
+        }
+
+        // Compute pre-exit lower bounds when start and goal sit in distinct instances of the same map
+        let mut pre_exit_exits: Vec<ActiveExit> = Vec::new();
+        if endpoints.must_reenter_target_map
+            && target_map_id < map_count
+            && let Some(target_map) = state.map_by_id(target_map_id)
+        {
+            let count = spawn_counts[target_map_id];
+            let base = spawn_offsets[target_map_id];
+            let mut pre_spawn_dist = vec![f32::INFINITY; count];
+            let mut pre_heap: BinaryHeap<SpawnQueueEntry> = BinaryHeap::new();
+            let mut plain_same_map_exits: Vec<usize> = Vec::new();
+
+            for (exit_idx, exit) in target_map.exits.iter().enumerate() {
+                if exit.target_map_id >= map_count
+                    || avoided_map_vec
+                        .get(exit.target_map_id)
+                        .copied()
+                        .unwrap_or(false)
+                    || exit.target_spawn >= spawn_counts[exit.target_map_id]
+                    || !exit.key_gate.is_allowed(allowed_keys)
+                {
+                    continue;
+                }
+                if exit.target_map_id == target_map_id && matches!(exit.key_gate, KeyGate::Unlocked)
+                {
+                    plain_same_map_exits.push(exit_idx);
+                    continue;
+                }
+                let dest_slot = spawn_offsets[exit.target_map_id] + exit.target_spawn;
+                let rem = spawn_dist[dest_slot];
+                if rem.is_infinite() {
+                    continue;
+                }
+                let penalty = if !is_bank_endpoint && exit.has_bank_penalty {
+                    BANK_PENALTY
+                } else {
+                    0.0
+                };
+                let after_exit = exit.cost + penalty + rem;
+                pre_exit_exits.push(ActiveExit {
+                    reach: exit.reach,
+                    after_exit_cost: after_exit,
+                });
+                for local_s in 0..count {
+                    let next = after_exit
+                        + exit.reach.min_walk_distance(spawn_points[base + local_s]) * inv_speed;
+                    if next < pre_spawn_dist[local_s] {
+                        pre_spawn_dist[local_s] = next;
+                        pre_heap.push(SpawnQueueEntry {
+                            cost: next,
+                            slot: local_s,
+                        });
+                    }
+                }
+            }
+
+            // Allow plain same-map portals and walking inside the starting instance to reach an exit
+            if !plain_same_map_exits.is_empty() {
+                while let Some(SpawnQueueEntry { cost: d_to, slot }) = pre_heap.pop() {
+                    if d_to > pre_spawn_dist[slot] {
+                        continue;
+                    }
+                    for other_s in 0..count {
+                        if other_s == slot {
+                            continue;
+                        }
+                        let next = d_to
+                            + dist_points_f32(
+                                spawn_points[base + other_s],
+                                spawn_points[base + slot],
+                            ) * inv_speed;
+                        if next < pre_spawn_dist[other_s] {
+                            pre_spawn_dist[other_s] = next;
+                            pre_heap.push(SpawnQueueEntry {
+                                cost: next,
+                                slot: other_s,
+                            });
+                        }
+                    }
+                    for &exit_idx in &plain_same_map_exits {
+                        let exit = &target_map.exits[exit_idx];
+                        if exit.target_spawn != slot {
+                            continue;
+                        }
+                        let after_exit = exit.cost + d_to;
+                        for other_s in 0..count {
+                            let next = after_exit
+                                + exit.reach.min_walk_distance(spawn_points[base + other_s])
+                                    * inv_speed;
+                            if next < pre_spawn_dist[other_s] {
+                                pre_spawn_dist[other_s] = next;
+                                pre_heap.push(SpawnQueueEntry {
+                                    cost: next,
+                                    slot: other_s,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                for &exit_idx in &plain_same_map_exits {
+                    let exit = &target_map.exits[exit_idx];
+                    let rem = pre_spawn_dist[exit.target_spawn];
+                    if rem.is_finite() {
+                        pre_exit_exits.push(ActiveExit {
+                            reach: exit.reach,
+                            after_exit_cost: exit.cost + rem,
+                        });
+                    }
+                }
+            }
+
+            pre_exit_exits.sort_unstable_by(|a, b| a.after_exit_cost.total_cmp(&b.after_exit_cost));
+        }
+
+        Self {
+            target_map_id,
+            target_point,
+            target_radius: radius,
+            inv_speed,
+            maps,
+            active_exits,
+            pre_exit_exits,
+        }
+    }
+
+    #[inline]
+    fn is_map_reachable(&self, map_id: usize) -> bool {
+        self.maps.get(map_id).is_some_and(|m| m.is_reachable)
+    }
+
+    #[inline]
+    fn is_start_reachable(&self, endpoints: ResolvedEndpoints<'_>) -> bool {
+        if endpoints.must_reenter_target_map {
+            !self.pre_exit_exits.is_empty()
+        } else {
+            self.is_map_reachable(endpoints.start_map_id)
+        }
+    }
+
+    #[inline]
+    fn estimate(&self, map_id: usize, point: Point2<f32>, is_before_exit: bool) -> f32 {
+        if is_before_exit {
+            let mut best = f32::INFINITY;
+            for exit in &self.pre_exit_exits {
+                if exit.after_exit_cost >= best {
+                    break;
+                }
+                let h = exit.reach.min_walk_distance(point) * self.inv_speed + exit.after_exit_cost;
+                if h < best {
+                    best = h;
+                }
+            }
+            return if best.is_finite() { best } else { 0.0 };
+        }
+
+        let Some(map_h) = self.maps.get(map_id) else {
+            return 0.0;
+        };
+        let mut best = map_h.town_bound;
+        if map_id == self.target_map_id {
+            let direct = (dist_points_f32(point, self.target_point) - self.target_radius).max(0.0)
+                * self.inv_speed;
+            if direct < best {
+                best = direct;
+            }
+        }
+        if best > map_h.min_exit_base {
+            for exit in &self.active_exits[map_h.exits.clone()] {
+                if exit.after_exit_cost >= best {
+                    break;
+                }
+                let h = exit.reach.min_walk_distance(point) * self.inv_speed + exit.after_exit_cost;
+                if h < best {
+                    best = h;
+                }
+            }
+        }
+        if best.is_finite() { best } else { 0.0 }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SearchRules<'a> {
+    target_map_id: usize,
     base_speed: f32,
     is_bank_endpoint: bool,
     can_use_town: bool,
@@ -502,7 +967,8 @@ impl PathfinderState {
     fn astar_multi(
         &self,
         starts: &[SearchStart],
-        heuristic_target: &HeuristicTarget<'_>,
+        rules: &SearchRules<'_>,
+        heuristic: &QueryHeuristic,
         avoided_map_vec: &[bool],
         terminal_goals: &[TerminalGoal],
     ) -> Option<AstarResult> {
@@ -517,27 +983,15 @@ impl PathfinderState {
         }
         // Reserve a second state layer [node_bound..2*node_bound) when start and goal are in
         // different instances of the same map so exiting does not collide with re-entry scores
-        let state_bound = if heuristic_target.must_reenter_target_map {
+        let state_bound = if rules.must_reenter_target_map {
             node_bound * 2
         } else {
             node_bound
         };
-        let start_offset = if heuristic_target.must_reenter_target_map {
+        let start_offset = if rules.must_reenter_target_map {
             node_bound
         } else {
             0
-        };
-
-        let heuristic_fn = |node_idx: NodeIndex, is_before_exit: bool| -> f32 {
-            let current = &graph[node_idx];
-            if is_before_exit {
-                let mut pre_exit_target = *heuristic_target;
-                pre_exit_target.no_town_map_id = Some(current.map_id);
-                return self
-                    .min_exit_detour_cost(current.map_id, current.point, &pre_exit_target, true)
-                    .unwrap_or(0.0);
-            }
-            self.estimate_to_goal(current.map_id, current.point, heuristic_target)
         };
 
         ASTAR_SCRATCH.with_borrow_mut(|scratch| {
@@ -575,9 +1029,15 @@ impl PathfinderState {
                     scratch.came_from[slot] = NO_PARENT;
                     scratch.came_from_edge[slot] = NO_EDGE;
                     scratch.started_with_town[slot] = start.is_town_warp;
-                    let is_before_exit = heuristic_target.must_reenter_target_map;
+                    let is_before_exit = rules.must_reenter_target_map;
+                    let start_node = &graph[start.node];
                     scratch.open.push(QueueState {
-                        f_score: start.cost + heuristic_fn(start.node, is_before_exit),
+                        f_score: start.cost
+                            + heuristic.estimate(
+                                start_node.map_id,
+                                start_node.point,
+                                is_before_exit,
+                            ),
                         g_score: start.cost,
                         node_raw: slot as u32,
                     });
@@ -652,24 +1112,25 @@ impl PathfinderState {
 
                 for edge in graph.edges(u) {
                     if matches!(edge.weight(), Edge::Town)
-                        && (!heuristic_target.can_use_town
+                        && (!rules.can_use_town
                             || is_before_exit
-                            || heuristic_target.no_town_map_id == Some(graph[u].map_id))
+                            || rules.no_town_map_id == Some(graph[u].map_id))
                     {
                         continue;
                     }
                     if let Edge::Enter(data) = edge.weight()
-                        && !is_enter_key_allowed(data.1.as_deref(), heuristic_target.allowed_keys)
+                        && !is_enter_key_allowed(data.1.as_deref(), rules.allowed_keys)
                     {
                         continue;
                     }
                     let v = edge.target();
-                    let v_map_id = graph[v].map_id;
+                    let v_node = &graph[v];
+                    let v_map_id = v_node.map_id;
                     if avoided_map_vec.get(v_map_id).copied().unwrap_or(false) {
                         continue;
                     }
-                    if !self.is_map_reachable(v_map_id, heuristic_target.map_id) {
-                        // Skip dead-end maps that have no route to the destination map
+                    if !heuristic.is_map_reachable(v_map_id) {
+                        // Skip maps that have no valid route to the destination under active keys/avoidMaps
                         continue;
                     }
 
@@ -678,13 +1139,13 @@ impl PathfinderState {
                         edge.source(),
                         edge.target(),
                         graph,
-                        heuristic_target.base_speed,
-                        heuristic_target.is_bank_endpoint,
+                        rules.base_speed,
+                        rules.is_bank_endpoint,
                         &self.maps,
                     );
                     let next_g = g_score + edge_cost;
                     let next_before_exit = is_before_exit
-                        && v_map_id == heuristic_target.map_id
+                        && v_map_id == rules.target_map_id
                         && !matches!(edge.weight(), Edge::Enter(_));
                     let v_slot = if next_before_exit {
                         node_bound + v.index()
@@ -699,7 +1160,8 @@ impl PathfinderState {
                         scratch.came_from[v_slot] = u_slot as u32;
                         scratch.came_from_edge[v_slot] = edge.id().index() as u32;
                         scratch.open.push(QueueState {
-                            f_score: next_g + heuristic_fn(v, next_before_exit),
+                            f_score: next_g
+                                + heuristic.estimate(v_map_id, v_node.point, next_before_exit),
                             g_score: next_g,
                             node_raw: v_slot as u32,
                         });
@@ -709,16 +1171,6 @@ impl PathfinderState {
 
             None
         })
-    }
-
-    pub(crate) fn is_map_reachable(&self, start_map_id: usize, end_map_id: usize) -> bool {
-        if start_map_id == end_map_id {
-            return true;
-        }
-        let map_count = self.maps.len();
-        start_map_id < map_count
-            && end_map_id < map_count
-            && !self.map_distances[start_map_id * map_count + end_map_id].is_infinite()
     }
 
     fn build_avoided_map_vec(&self, avoid_maps: &[String]) -> Vec<bool> {
@@ -733,137 +1185,6 @@ impl PathfinderState {
                     .is_some_and(|md| avoided_map_name_set.contains(md.name.as_str()))
             })
             .collect()
-    }
-
-    fn town_point_for_map(
-        &self,
-        map_id: usize,
-        target: &HeuristicTarget<'_>,
-    ) -> Option<Point2<f32>> {
-        if !target.can_use_town || target.no_town_map_id == Some(map_id) {
-            return None;
-        }
-        let town_node = self.map_by_id(map_id)?.town_spawn?;
-        Some(self.graph[town_node].point)
-    }
-
-    fn min_same_map_portal_cost(
-        &self,
-        map_id: usize,
-        current_point: Point2<f32>,
-        town_point: Option<Point2<f32>>,
-        target: &HeuristicTarget<'_>,
-    ) -> f32 {
-        let Some(exits) = self.map_by_id(map_id).map(|m| m.exits.as_slice()) else {
-            return f32::INFINITY;
-        };
-
-        let mut min_portal = f32::INFINITY;
-        for exit in exits {
-            if exit.target_map_id != map_id || !exit.key_gate.is_allowed(target.allowed_keys) {
-                continue;
-            }
-            let mut walk_cost = exit.reach.min_walk_distance(current_point) / target.base_speed;
-            if let Some(tp) = town_point {
-                let via_town =
-                    TOWN_WARP_COST + exit.reach.min_walk_distance(tp) / target.base_speed;
-                walk_cost = walk_cost.min(via_town);
-            }
-            let penalty = if !target.is_bank_endpoint && exit.has_bank_penalty {
-                BANK_PENALTY
-            } else {
-                0.0
-            };
-            min_portal = min_portal.min(walk_cost + exit.cost + penalty);
-        }
-        min_portal
-    }
-
-    fn min_exit_detour_cost(
-        &self,
-        current_map_id: usize,
-        current_point: Point2<f32>,
-        target: &HeuristicTarget<'_>,
-        require_instance_exit: bool,
-    ) -> Option<f32> {
-        let map_count = self.maps.len();
-        if current_map_id >= map_count || target.map_id >= map_count {
-            return None;
-        }
-        let exits = self.map_by_id(current_map_id)?.exits.as_slice();
-        let town_point = self.town_point_for_map(current_map_id, target);
-        let portal_cap =
-            self.min_same_map_portal_cost(current_map_id, current_point, town_point, target);
-
-        let mut min_h = f32::INFINITY;
-        for exit in exits {
-            if exit.target_map_id >= map_count || !exit.key_gate.is_allowed(target.allowed_keys) {
-                continue;
-            }
-            if require_instance_exit
-                && exit.target_map_id == current_map_id
-                && matches!(exit.key_gate, crate::state::KeyGate::Unlocked)
-            {
-                // Plain same-map doors stay in the starting instance and are already covered by portal_cap
-                continue;
-            }
-            let rem = self.map_distances[exit.target_map_id * map_count + target.map_id];
-            if rem.is_infinite() {
-                continue;
-            }
-
-            let mut reach_cost = exit.reach.min_walk_distance(current_point) / target.base_speed;
-            if let Some(tp) = town_point {
-                let via_town =
-                    TOWN_WARP_COST + exit.reach.min_walk_distance(tp) / target.base_speed;
-                reach_cost = reach_cost.min(via_town);
-            }
-            // Cap walk time to a cross-map exit if a same-map portal can teleport closer first
-            if exit.target_map_id != current_map_id {
-                reach_cost = reach_cost.min(portal_cap);
-            }
-
-            let penalty = if !target.is_bank_endpoint && exit.has_bank_penalty {
-                BANK_PENALTY
-            } else {
-                0.0
-            };
-            let h = reach_cost + exit.cost + penalty + rem;
-            if h < min_h {
-                min_h = h;
-            }
-        }
-
-        min_h.is_finite().then_some(min_h)
-    }
-
-    fn estimate_to_goal(
-        &self,
-        current_map_id: usize,
-        current_point: Point2<f32>,
-        target: &HeuristicTarget<'_>,
-    ) -> f32 {
-        if current_map_id != target.map_id {
-            return self
-                .min_exit_detour_cost(current_map_id, current_point, target, false)
-                .unwrap_or(0.0);
-        }
-
-        let walk_to_disk = |pt: Point2<f32>| -> f32 {
-            let dist = dist_points_f32(pt, target.point);
-            (dist - target.radius).max(0.0) / target.base_speed
-        };
-
-        let mut min_h = walk_to_disk(current_point);
-        if let Some(tp) = self.town_point_for_map(current_map_id, target) {
-            min_h = min_h.min(TOWN_WARP_COST + walk_to_disk(tp));
-        }
-        if let Some(detour) =
-            self.min_exit_detour_cost(current_map_id, current_point, target, false)
-        {
-            min_h = min_h.min(detour);
-        }
-        min_h
     }
 
     pub(crate) fn search_and_select_path<F>(
@@ -890,6 +1211,30 @@ impl PathfinderState {
             return best_candidate.map(|(_, path)| path);
         }
 
+        let is_bank_endpoint =
+            self.map_is_bank(endpoints.start_map_id) || self.map_is_bank(endpoints.end_map_id);
+        let avoided_map_vec = self.build_avoided_map_vec(opts.avoid_maps);
+        let no_town_map_id = if endpoints.must_reenter_target_map {
+            // Allow town warp inside the target instance after re-entering from another map
+            None
+        } else {
+            Some(endpoints.start_map_id)
+        };
+        let search_rules = SearchRules {
+            target_map_id: endpoints.end_map_id,
+            base_speed: opts.base_speed,
+            is_bank_endpoint,
+            can_use_town: !opts.is_town_avoided,
+            no_town_map_id,
+            allowed_keys: opts.allowed_keys.as_ref(),
+            must_reenter_target_map: endpoints.must_reenter_target_map,
+        };
+        let heuristic =
+            QueryHeuristic::build(self, endpoints, radius, &search_rules, &avoided_map_vec);
+        if !heuristic.is_start_reachable(endpoints) {
+            return best_candidate.map(|(_, path)| path);
+        }
+
         let starts = self.collect_search_starts(
             endpoints.from,
             endpoints.start_map_id,
@@ -900,35 +1245,19 @@ impl PathfinderState {
             return best_candidate.map(|(_, path)| path);
         }
 
-        let is_bank_endpoint =
-            self.map_is_bank(endpoints.start_map_id) || self.map_is_bank(endpoints.end_map_id);
         let cost_rules = TravelCostRules {
             base_speed: opts.base_speed,
             is_bank_endpoint,
         };
-        let avoided_map_vec = self.build_avoided_map_vec(opts.avoid_maps);
-        let no_town_map_id = if endpoints.must_reenter_target_map {
-            // Allow town warp inside the target instance after re-entering from another map
-            None
-        } else {
-            Some(endpoints.start_map_id)
-        };
-        let heuristic_target = HeuristicTarget {
-            map_id: endpoints.end_map_id,
-            point: endpoints.to.point,
-            radius,
-            base_speed: opts.base_speed,
-            is_bank_endpoint,
-            can_use_town: !opts.is_town_avoided,
-            no_town_map_id,
-            allowed_keys: opts.allowed_keys.as_ref(),
-            must_reenter_target_map: endpoints.must_reenter_target_map,
-        };
 
         // Run one multi-source search covering walk anchors, initial town warp, and map leave
-        if let Some(search) =
-            self.astar_multi(&starts, &heuristic_target, &avoided_map_vec, terminal_goals)
-        {
+        if let Some(search) = self.astar_multi(
+            &starts,
+            &search_rules,
+            &heuristic,
+            &avoided_map_vec,
+            terminal_goals,
+        ) {
             let goal = MapPoint {
                 map: endpoints.to.map,
                 point: search.goal_point,
@@ -970,9 +1299,6 @@ impl PathfinderState {
 
         let start_map_id = *self.map_indices.get(from.map)?;
         let end_map_id = *self.map_indices.get(to.map)?;
-        if !self.is_map_reachable(start_map_id, end_map_id) {
-            return None;
-        }
 
         let has_explicit_target_instance = resolved.to_instance.is_some_and(|id| !id.is_empty());
         let must_reenter_target_map = start_map_id == end_map_id

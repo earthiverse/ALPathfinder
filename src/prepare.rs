@@ -189,7 +189,6 @@ impl PathfinderState {
         for map_id in loaded_ids {
             self.connect_outgoing_from(map_id);
         }
-        self.ensure_map_topology();
     }
 
     pub(crate) fn prepare_data(&mut self, g: &GData, excluded_maps: &[String]) {
@@ -208,7 +207,7 @@ impl PathfinderState {
     pub(crate) fn prepare_map(&mut self, g: &GData, map_name: &str) -> Option<()> {
         let (Some(map), Some(geometry)) = (g.maps.get(map_name), g.geometry.get(map_name)) else {
             if self.map_indices.contains_key(map_name) {
-                self.remove_map_internal(map_name, true);
+                self.remove_map(map_name);
             }
             return None;
         };
@@ -228,21 +227,16 @@ impl PathfinderState {
         transporter_places: Option<&HashMap<String, u8>>,
     ) -> Option<()> {
         if self.map_indices.contains_key(map_name) {
-            self.remove_map_internal(map_name, false);
+            self.remove_map(map_name);
         }
         if self.transporter_places.is_none()
             && let Some(places) = transporter_places
         {
             self.transporter_places = Some(places.clone());
         }
-        let Some(map_id) = self.build_single_map(map_name, map, geometry, transporter_places)
-        else {
-            self.ensure_map_topology();
-            return None;
-        };
+        let map_id = self.build_single_map(map_name, map, geometry, transporter_places)?;
         self.connect_outgoing_from(map_id);
         self.connect_incoming_to(map_id);
-        self.ensure_map_topology();
         Some(())
     }
 
@@ -852,6 +846,7 @@ impl PathfinderState {
             new_exits.push(MapExit {
                 reach: link.reach,
                 target_map_id,
+                target_spawn: link.target_spawn,
                 cost: link.exit_cost,
                 has_bank_penalty,
                 key_gate: KeyGate::from_edge(&link.edge),
@@ -860,7 +855,6 @@ impl PathfinderState {
 
         if let Some(Some(map_data)) = self.maps.get_mut(from_map_id) {
             map_data.exits = new_exits;
-            self.topology_dirty = true;
         }
     }
 
@@ -901,11 +895,11 @@ impl PathfinderState {
                 from_map.exits.push(MapExit {
                     reach: link.reach,
                     target_map_id,
+                    target_spawn: link.target_spawn,
                     cost: link.exit_cost,
                     has_bank_penalty,
                     key_gate: KeyGate::from_edge(&link.edge),
                 });
-                self.topology_dirty = true;
             }
         }
     }

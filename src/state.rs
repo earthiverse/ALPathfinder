@@ -168,6 +168,7 @@ impl KeyGate {
 pub(crate) struct MapExit {
     pub(crate) reach: ExitReach,
     pub(crate) target_map_id: usize,
+    pub(crate) target_spawn: usize,
     pub(crate) cost: f32,
     pub(crate) has_bank_penalty: bool,
     pub(crate) key_gate: KeyGate,
@@ -202,8 +203,6 @@ pub(crate) struct PathfinderState {
     pub(crate) maps: Vec<Option<MapData>>,
     pub(crate) map_indices: FxHashMap<String, usize>,
     pub(crate) free_map_ids: Vec<usize>,
-    pub(crate) map_distances: Vec<f32>,
-    pub(crate) topology_dirty: bool,
     pub(crate) cheat_paths: Vec<CheatPath>,
     pub(crate) transporter_places: Option<HashMap<String, u8>>,
 }
@@ -215,8 +214,6 @@ impl PathfinderState {
             maps: Vec::new(),
             map_indices: HashMap::with_hasher(FxBuildHasher),
             free_map_ids: Vec::new(),
-            map_distances: Vec::new(),
-            topology_dirty: false,
             cheat_paths: Vec::new(),
             transporter_places: None,
         }
@@ -232,8 +229,6 @@ impl PathfinderState {
         self.maps.clear();
         self.map_indices.clear();
         self.free_map_ids.clear();
-        self.map_distances.clear();
-        self.topology_dirty = false;
         self.transporter_places = None;
     }
 
@@ -271,10 +266,6 @@ impl PathfinderState {
     }
 
     pub(crate) fn remove_map(&mut self, map_name: &str) {
-        self.remove_map_internal(map_name, true);
-    }
-
-    pub(crate) fn remove_map_internal(&mut self, map_name: &str, rebuild_topology: bool) {
         let Some(map_id) = self.map_indices.remove(map_name) else {
             return;
         };
@@ -292,70 +283,6 @@ impl PathfinderState {
         for map_data in self.maps.iter_mut().flatten() {
             map_data.exits.retain(|exit| exit.target_map_id != map_id);
         }
-
-        self.topology_dirty = true;
-        if rebuild_topology {
-            self.ensure_map_topology();
-        }
-    }
-
-    pub(crate) fn ensure_map_topology(&mut self) {
-        if !self.topology_dirty {
-            return;
-        }
-
-        let map_count = self.maps.len();
-        if map_count == 0 {
-            self.map_distances.clear();
-            self.topology_dirty = false;
-            return;
-        }
-
-        let mut dist = vec![f32::INFINITY; map_count * map_count];
-        for i in 0..map_count {
-            dist[i * map_count + i] = 0.0;
-        }
-
-        for (from_map, map_opt) in self.maps.iter().enumerate() {
-            let Some(map_data) = map_opt else {
-                continue;
-            };
-            for exit in &map_data.exits {
-                if self
-                    .maps
-                    .get(exit.target_map_id)
-                    .is_some_and(Option::is_some)
-                {
-                    let idx = from_map * map_count + exit.target_map_id;
-                    if exit.cost < dist[idx] {
-                        dist[idx] = exit.cost;
-                    }
-                }
-            }
-        }
-
-        for k in 0..map_count {
-            for i in 0..map_count {
-                let ik = dist[i * map_count + k];
-                if ik.is_infinite() {
-                    continue;
-                }
-                for j in 0..map_count {
-                    let kj = dist[k * map_count + j];
-                    if kj.is_infinite() {
-                        continue;
-                    }
-                    let alt = ik + kj;
-                    let ij = &mut dist[i * map_count + j];
-                    if alt < *ij {
-                        *ij = alt;
-                    }
-                }
-            }
-        }
-
-        self.map_distances = dist;
-        self.topology_dirty = false;
     }
 }
 
