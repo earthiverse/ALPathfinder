@@ -37,6 +37,7 @@ pub(crate) struct ResolvedEndpoints<'a> {
     pub(crate) to: MapPoint<'a>,
     pub(crate) start_map_id: usize,
     pub(crate) end_map_id: usize,
+    pub(crate) must_reenter_target_map: bool,
 }
 
 struct AstarResult {
@@ -90,12 +91,14 @@ struct AstarScratch {
 }
 
 impl AstarScratch {
-    fn begin_search(&mut self, node_bound: usize) -> u32 {
-        if self.seen_generation.len() < node_bound {
-            self.seen_generation.resize(node_bound, 0);
-            self.g_scores.resize(node_bound, 0.0);
-            self.came_from.resize(node_bound, NO_PARENT);
-            self.started_with_town.resize(node_bound, false);
+    fn begin_search(&mut self, state_bound: usize, node_bound: usize) -> u32 {
+        if self.seen_generation.len() < state_bound {
+            self.seen_generation.resize(state_bound, 0);
+            self.g_scores.resize(state_bound, 0.0);
+            self.came_from.resize(state_bound, NO_PARENT);
+            self.started_with_town.resize(state_bound, false);
+        }
+        if self.goal_generation.len() < node_bound {
             self.goal_generation.resize(node_bound, 0);
             self.goal_costs.resize(node_bound, 0.0);
             self.goal_points.resize(node_bound, Point2::new(0.0, 0.0));
@@ -128,6 +131,7 @@ struct HeuristicTarget<'a> {
     can_use_town: bool,
     no_town_map_id: Option<usize>,
     allowed_keys: Option<&'a FxHashSet<&'a str>>,
+    must_reenter_target_map: bool,
 }
 
 pub(crate) struct ResolvedPathOptions<'a> {
@@ -136,6 +140,8 @@ pub(crate) struct ResolvedPathOptions<'a> {
     pub(crate) is_town_avoided: bool,
     pub(crate) within_radius: Option<f32>,
     pub(crate) allowed_keys: Option<FxHashSet<&'a str>>,
+    pub(crate) from_instance: Option<&'a str>,
+    pub(crate) to_instance: Option<&'a str>,
 }
 
 impl<'a> ResolvedPathOptions<'a> {
@@ -152,6 +158,8 @@ impl<'a> ResolvedPathOptions<'a> {
         let allowed_keys = options
             .and_then(|o| o.keys.as_deref())
             .map(|keys| keys.iter().map(String::as_str).collect());
+        let from_instance = options.and_then(|o| o.from_instance.as_deref());
+        let to_instance = options.and_then(|o| o.to_instance.as_deref());
 
         Self {
             base_speed,
@@ -159,8 +167,16 @@ impl<'a> ResolvedPathOptions<'a> {
             is_town_avoided,
             within_radius,
             allowed_keys,
+            from_instance,
+            to_instance,
         }
     }
+}
+
+#[inline]
+fn normalize_instance<'a>(instance: Option<&'a str>, map_name: &str) -> Option<&'a str> {
+    // Empty strings and values equal to the map name represent the default map space
+    instance.filter(|&id| !id.is_empty() && id != map_name)
 }
 
 #[derive(Clone, Copy)]
@@ -497,14 +513,33 @@ impl PathfinderState {
         if node_bound == 0 {
             return None;
         }
+        // Reserve a second state layer [node_bound..2*node_bound) when start and goal are in
+        // different instances of the same map so exiting does not collide with re-entry scores
+        let state_bound = if heuristic_target.must_reenter_target_map {
+            node_bound * 2
+        } else {
+            node_bound
+        };
+        let start_offset = if heuristic_target.must_reenter_target_map {
+            node_bound
+        } else {
+            0
+        };
 
-        let heuristic_fn = |node_idx: NodeIndex| -> f32 {
+        let heuristic_fn = |node_idx: NodeIndex, is_before_exit: bool| -> f32 {
             let current = &graph[node_idx];
+            if is_before_exit {
+                let mut pre_exit_target = *heuristic_target;
+                pre_exit_target.no_town_map_id = Some(current.map_id);
+                return self
+                    .min_exit_detour_cost(current.map_id, current.point, &pre_exit_target, true)
+                    .unwrap_or(0.0);
+            }
             self.estimate_to_goal(current.map_id, current.point, heuristic_target)
         };
 
         ASTAR_SCRATCH.with_borrow_mut(|scratch| {
-            let generation = scratch.begin_search(node_bound);
+            let generation = scratch.begin_search(state_bound, node_bound);
 
             let mut has_valid_goal = false;
             for goal in terminal_goals {
@@ -525,20 +560,23 @@ impl PathfinderState {
             }
 
             for start in starts {
-                let idx = start.node.index();
-                if idx >= node_bound {
+                let node_idx = start.node.index();
+                if node_idx >= node_bound {
                     continue;
                 }
-                if scratch.seen_generation[idx] != generation || start.cost < scratch.g_scores[idx]
+                let slot = start_offset + node_idx;
+                if scratch.seen_generation[slot] != generation
+                    || start.cost < scratch.g_scores[slot]
                 {
-                    scratch.seen_generation[idx] = generation;
-                    scratch.g_scores[idx] = start.cost;
-                    scratch.came_from[idx] = NO_PARENT;
-                    scratch.started_with_town[idx] = start.is_town_warp;
+                    scratch.seen_generation[slot] = generation;
+                    scratch.g_scores[slot] = start.cost;
+                    scratch.came_from[slot] = NO_PARENT;
+                    scratch.started_with_town[slot] = start.is_town_warp;
+                    let is_before_exit = heuristic_target.must_reenter_target_map;
                     scratch.open.push(QueueState {
-                        f_score: start.cost + heuristic_fn(start.node),
+                        f_score: start.cost + heuristic_fn(start.node, is_before_exit),
                         g_score: start.cost,
-                        node_raw: idx as u32,
+                        node_raw: slot as u32,
                     });
                 }
             }
@@ -558,14 +596,19 @@ impl PathfinderState {
                     let goal_point = scratch.goal_points[goal_node.index()];
                     let mut nodes = Vec::new();
                     let mut cur_raw = goal_node.index() as u32;
-                    let mut root_idx = goal_node.index();
+                    let mut root_slot = goal_node.index();
                     while cur_raw != NO_PARENT {
-                        let cur_idx = cur_raw as usize;
-                        root_idx = cur_idx;
-                        nodes.push(NodeIndex::new(cur_idx));
-                        cur_raw = scratch.came_from[cur_idx];
+                        let cur_slot = cur_raw as usize;
+                        root_slot = cur_slot;
+                        let node_idx = if cur_slot >= node_bound {
+                            cur_slot - node_bound
+                        } else {
+                            cur_slot
+                        };
+                        nodes.push(NodeIndex::new(node_idx));
+                        cur_raw = scratch.came_from[cur_slot];
                     }
-                    let has_initial_town_warp = scratch.started_with_town[root_idx];
+                    let has_initial_town_warp = scratch.started_with_town[root_slot];
                     nodes.reverse();
                     return Some(AstarResult {
                         nodes,
@@ -574,15 +617,22 @@ impl PathfinderState {
                     });
                 }
 
-                let u_idx = node_raw as usize;
-                if scratch.seen_generation[u_idx] == generation && g_score > scratch.g_scores[u_idx]
+                let u_slot = node_raw as usize;
+                if scratch.seen_generation[u_slot] == generation
+                    && g_score > scratch.g_scores[u_slot]
                 {
                     continue;
                 }
-                let u = NodeIndex::new(u_idx);
+                let is_before_exit = u_slot >= node_bound;
+                let u_node_idx = if is_before_exit {
+                    u_slot - node_bound
+                } else {
+                    u_slot
+                };
+                let u = NodeIndex::new(u_node_idx);
 
-                if scratch.goal_generation[u_idx] == generation {
-                    let total_cost = g_score + scratch.goal_costs[u_idx];
+                if !is_before_exit && scratch.goal_generation[u_node_idx] == generation {
+                    let total_cost = g_score + scratch.goal_costs[u_node_idx];
                     if total_cost < best_goal_g {
                         best_goal_g = total_cost;
                         best_goal_parent = Some(u);
@@ -597,6 +647,7 @@ impl PathfinderState {
                 for edge in graph.edges(u) {
                     if matches!(edge.weight(), Edge::Town)
                         && (!heuristic_target.can_use_town
+                            || is_before_exit
                             || heuristic_target.no_town_map_id == Some(graph[u].map_id))
                     {
                         continue;
@@ -626,17 +677,24 @@ impl PathfinderState {
                         &self.maps,
                     );
                     let next_g = g_score + edge_cost;
-                    let v_idx = v.index();
-                    if scratch.seen_generation[v_idx] != generation
-                        || next_g < scratch.g_scores[v_idx]
+                    let next_before_exit = is_before_exit
+                        && v_map_id == heuristic_target.map_id
+                        && !matches!(edge.weight(), Edge::Enter(_));
+                    let v_slot = if next_before_exit {
+                        node_bound + v.index()
+                    } else {
+                        v.index()
+                    };
+                    if scratch.seen_generation[v_slot] != generation
+                        || next_g < scratch.g_scores[v_slot]
                     {
-                        scratch.seen_generation[v_idx] = generation;
-                        scratch.g_scores[v_idx] = next_g;
-                        scratch.came_from[v_idx] = u_idx as u32;
+                        scratch.seen_generation[v_slot] = generation;
+                        scratch.g_scores[v_slot] = next_g;
+                        scratch.came_from[v_slot] = u_slot as u32;
                         scratch.open.push(QueueState {
-                            f_score: next_g + heuristic_fn(v),
+                            f_score: next_g + heuristic_fn(v, next_before_exit),
                             g_score: next_g,
-                            node_raw: v_idx as u32,
+                            node_raw: v_slot as u32,
                         });
                     }
                 }
@@ -719,6 +777,7 @@ impl PathfinderState {
         current_map_id: usize,
         current_point: Point2<f32>,
         target: &HeuristicTarget<'_>,
+        require_instance_exit: bool,
     ) -> Option<f32> {
         let map_count = self.maps.len();
         if current_map_id >= map_count || target.map_id >= map_count {
@@ -732,6 +791,13 @@ impl PathfinderState {
         let mut min_h = f32::INFINITY;
         for exit in exits {
             if exit.target_map_id >= map_count || !exit.key_gate.is_allowed(target.allowed_keys) {
+                continue;
+            }
+            if require_instance_exit
+                && exit.target_map_id == current_map_id
+                && matches!(exit.key_gate, crate::state::KeyGate::Unlocked)
+            {
+                // Plain same-map doors stay in the starting instance and are already covered by portal_cap
                 continue;
             }
             let rem = self.map_distances[exit.target_map_id * map_count + target.map_id];
@@ -772,7 +838,7 @@ impl PathfinderState {
     ) -> f32 {
         if current_map_id != target.map_id {
             return self
-                .min_exit_detour_cost(current_map_id, current_point, target)
+                .min_exit_detour_cost(current_map_id, current_point, target, false)
                 .unwrap_or(0.0);
         }
 
@@ -785,7 +851,9 @@ impl PathfinderState {
         if let Some(tp) = self.town_point_for_map(current_map_id, target) {
             min_h = min_h.min(TOWN_WARP_COST + walk_to_disk(tp));
         }
-        if let Some(detour) = self.min_exit_detour_cost(current_map_id, current_point, target) {
+        if let Some(detour) =
+            self.min_exit_detour_cost(current_map_id, current_point, target, false)
+        {
             min_h = min_h.min(detour);
         }
         min_h
@@ -834,6 +902,12 @@ impl PathfinderState {
             allowed_keys: opts.allowed_keys.as_ref(),
         };
         let avoided_map_vec = self.build_avoided_map_vec(opts.avoid_maps);
+        let no_town_map_id = if endpoints.must_reenter_target_map {
+            // Allow town warp inside the target instance after re-entering from another map
+            None
+        } else {
+            Some(endpoints.start_map_id)
+        };
         let heuristic_target = HeuristicTarget {
             map_id: endpoints.end_map_id,
             point: endpoints.to.point,
@@ -841,8 +915,9 @@ impl PathfinderState {
             base_speed: opts.base_speed,
             is_bank_endpoint,
             can_use_town: !opts.is_town_avoided,
-            no_town_map_id: Some(endpoints.start_map_id),
+            no_town_map_id,
             allowed_keys: opts.allowed_keys.as_ref(),
+            must_reenter_target_map: endpoints.must_reenter_target_map,
         };
 
         // Run one multi-source search covering walk anchors, initial town warp, and map leave
@@ -900,11 +975,18 @@ impl PathfinderState {
             return None;
         }
 
+        let has_explicit_target_instance = resolved.to_instance.is_some_and(|id| !id.is_empty());
+        let must_reenter_target_map = start_map_id == end_map_id
+            && has_explicit_target_instance
+            && normalize_instance(resolved.from_instance, from.map)
+                != normalize_instance(resolved.to_instance, to.map);
+
         let endpoints = ResolvedEndpoints {
             from,
             to,
             start_map_id,
             end_map_id,
+            must_reenter_target_map,
         };
 
         if let Some(radius) = resolved.within_radius {
@@ -912,7 +994,8 @@ impl PathfinderState {
         }
 
         let mut direct_best: Option<(f32, Point2<f32>)> = None;
-        if start_map_id == end_map_id
+        if !must_reenter_target_map
+            && start_map_id == end_map_id
             && self.can_walk_path(from.map, from.point.x, from.point.y, to.point.x, to.point.y)
         {
             let direct_cost = dist_points_f32(from.point, to.point) / resolved.base_speed;

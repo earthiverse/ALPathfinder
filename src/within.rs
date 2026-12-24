@@ -195,6 +195,7 @@ impl PathfinderState {
             to,
             start_map_id,
             end_map_id,
+            must_reenter_target_map,
         } = endpoints;
         let start_grid = self.grid_by_id(start_map_id)?;
         let end_grid = self.grid_by_id(end_map_id)?;
@@ -203,7 +204,8 @@ impl PathfinderState {
             return None;
         }
 
-        if start_map_id == end_map_id
+        if !must_reenter_target_map
+            && start_map_id == end_map_id
             && dist_f64(point_to_f64(from.point), point_to_f64(to.point)) <= radius as f64
         {
             return Some(vec![move_node(from)]);
@@ -282,7 +284,7 @@ impl PathfinderState {
 
         // Direct same-map shortcut
         let mut direct_best: Option<(f32, Point2<f32>)> = None;
-        if start_map_id == end_map_id {
+        if !must_reenter_target_map && start_map_id == end_map_id {
             if let Some((d, pt)) =
                 find_direct_within_point(start_grid, &walkable_faces, from.point, to.point, radius)
             {

@@ -806,3 +806,390 @@ fn test_destination_map_uses_same_map_portal() {
         .expect("Expected path using same-map portal on goal");
     assert!(path.iter().all(|n| n.map != "detour"));
 }
+
+fn build_instanced_crypt_world() -> GData {
+    let mut g = GData::default();
+
+    let cave = GMap {
+        spawns: vec![[0.0, 0.0], [40.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 40.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "crypt".to_string(),
+            spawn_to: 0,
+            spawn_from: 1,
+            requires_key: true,
+            key: Some("cryptkey".to_string()),
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("cave".to_string(), cave);
+    g.geometry.insert(
+        "cave".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[100, -50, 50]]),
+            ..Default::default()
+        },
+    );
+
+    let crypt = GMap {
+        spawns: vec![[0.0, 0.0], [60.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "cave".to_string(),
+            spawn_to: 1,
+            spawn_from: 0,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("crypt".to_string(), crypt);
+    g.geometry.insert(
+        "crypt".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[100, -50, 50]]),
+            ..Default::default()
+        },
+    );
+
+    g
+}
+
+#[test]
+fn test_matching_instances_stay_on_same_map() {
+    let g = build_instanced_crypt_world();
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    // Matching explicit room IDs walk directly inside the room
+    let same_room = PathOptions {
+        from_instance: Some("inst_a".to_string()),
+        to_instance: Some("inst_a".to_string()),
+        ..Default::default()
+    };
+    let same_path = pf
+        .get_path_nodes("crypt", 10.0, 0.0, "crypt", 50.0, 0.0, Some(&same_room))
+        .expect("Expected direct walk inside matching crypt instance");
+    assert_eq!(same_path.len(), 1);
+    assert_eq!(same_path[0].map, "crypt");
+    assert_eq!(same_path[0].method, "move");
+
+    // Omitting toInstance stays inside the caller's current room
+    let omitted_target = PathOptions {
+        from_instance: Some("inst_a".to_string()),
+        to_instance: None,
+        ..Default::default()
+    };
+    let current_room_path = pf
+        .get_path_nodes(
+            "crypt",
+            10.0,
+            0.0,
+            "crypt",
+            50.0,
+            0.0,
+            Some(&omitted_target),
+        )
+        .expect("Expected direct walk when target instance is omitted");
+    assert_eq!(current_room_path.len(), 1);
+    assert_eq!(current_room_path[0].method, "move");
+
+    // Open-world character.in matching the map name normalizes to the default map space
+    let default_space = PathOptions {
+        from_instance: None,
+        to_instance: Some("cave".to_string()),
+        ..Default::default()
+    };
+    let cave_path = pf
+        .get_path_nodes("cave", 0.0, 0.0, "cave", 30.0, 0.0, Some(&default_space))
+        .expect("Expected direct walk when toInstance equals map name");
+    assert_eq!(cave_path.len(), 1);
+    assert_eq!(cave_path[0].method, "move");
+}
+
+#[test]
+fn test_distinct_instances_exit_and_reenter_map() {
+    let mut g = build_instanced_crypt_world();
+    // Add a one-way zone map that can leave to main without any entrance back in
+    g.maps.insert(
+        "main".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+            ..Default::default()
+        },
+    );
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[100, -50, 50]]),
+            ..Default::default()
+        },
+    );
+    g.maps.insert(
+        "zone_one_way".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0], [30.0, 0.0]].into_boxed_slice(),
+            ..Default::default()
+        },
+    );
+    g.geometry.insert(
+        "zone_one_way".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[100, -50, 50]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let switch_room = PathOptions {
+        from_instance: Some("inst_a".to_string()),
+        to_instance: Some("inst_b".to_string()),
+        keys: Some(vec!["cryptkey".to_string()]),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("crypt", 25.0, 0.0, "crypt", 50.0, 0.0, Some(&switch_room))
+        .expect("Expected exit-and-reentry path across crypt instances");
+
+    let door_pos = path
+        .iter()
+        .position(|n| n.map == "cave" && n.method == "door")
+        .expect("Expected door exit out to cave");
+    let enter_pos = path
+        .iter()
+        .position(|n| {
+            n.map == "crypt" && n.method == "enter" && n.key.as_deref() == Some("cryptkey")
+        })
+        .expect("Expected key entry back into crypt");
+    assert!(door_pos < enter_pos);
+    assert_eq!(path.last().unwrap().map, "crypt");
+    assert_eq!(path.last().unwrap().x, 50.0);
+
+    // Explicit target instance without a matching starting instance also routes through the entrance
+    let unconfirmed_start = PathOptions {
+        from_instance: None,
+        to_instance: Some("inst_b".to_string()),
+        ..Default::default()
+    };
+    let reentered = pf
+        .get_path_nodes(
+            "crypt",
+            0.0,
+            0.0,
+            "crypt",
+            0.0,
+            0.0,
+            Some(&unconfirmed_start),
+        )
+        .expect("Expected exit and re-entry even when start and goal share coordinates");
+    assert!(
+        reentered
+            .iter()
+            .any(|n| n.map == "cave" && n.method == "door")
+    );
+    assert!(
+        reentered
+            .iter()
+            .any(|n| n.map == "crypt" && n.method == "enter")
+    );
+
+    // Missing the entrance key prevents re-entering the target instance
+    let missing_key = PathOptions {
+        from_instance: Some("inst_a".to_string()),
+        to_instance: Some("inst_b".to_string()),
+        keys: Some(vec![]),
+        ..Default::default()
+    };
+    assert_eq!(
+        pf.get_path_nodes("crypt", 25.0, 0.0, "crypt", 50.0, 0.0, Some(&missing_key)),
+        None
+    );
+
+    // Maps without an incoming entrance cannot switch to a different instance
+    let zone_switch = PathOptions {
+        from_instance: Some("zone_a".to_string()),
+        to_instance: Some("zone_b".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        pf.get_path_nodes(
+            "zone_one_way",
+            0.0,
+            0.0,
+            "zone_one_way",
+            20.0,
+            0.0,
+            Some(&zone_switch),
+        ),
+        None
+    );
+}
+
+#[test]
+fn test_distinct_instances_pick_fastest_door_pair() {
+    let mut g = GData::default();
+
+    // Twin dungeon has two wings separated by a wall at x = 100 (north wing x < 91, south wing x > 109)
+    let overworld = GMap {
+        spawns: vec![[0.0, 0.0], [2000.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "twin_crypt".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: true,
+                key: Some("cryptkey".to_string()),
+            },
+            GDoor {
+                x: 2000.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "twin_crypt".to_string(),
+                spawn_to: 1,
+                spawn_from: 1,
+                requires_key: true,
+                key: Some("cryptkey".to_string()),
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("overworld".to_string(), overworld);
+    g.geometry.insert(
+        "overworld".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[-50, -50, 50], [2050, -50, 50]]),
+            ..Default::default()
+        },
+    );
+
+    let twin_crypt = GMap {
+        spawns: vec![[0.0, 0.0], [200.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "overworld".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+            GDoor {
+                x: 200.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "overworld".to_string(),
+                spawn_to: 1,
+                spawn_from: 1,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("twin_crypt".to_string(), twin_crypt);
+    g.geometry.insert(
+        "twin_crypt".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[-50, -50, 50], [100, -50, 50], [250, -50, 50]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    // South-wing to south-wing across instances steps out and right back through spawn 1
+    let south_opts = PathOptions {
+        avoid_town: Some(true),
+        from_instance: Some("inst_a".to_string()),
+        to_instance: Some("inst_b".to_string()),
+        keys: Some(vec!["cryptkey".to_string()]),
+        ..Default::default()
+    };
+    let south_path = pf
+        .get_path_nodes(
+            "twin_crypt",
+            190.0,
+            0.0,
+            "twin_crypt",
+            180.0,
+            0.0,
+            Some(&south_opts),
+        )
+        .expect("Expected south-wing exit and re-entry");
+    let overworld_door = south_path
+        .iter()
+        .find(|n| n.map == "overworld" && n.method == "door")
+        .expect("Expected exit to overworld spawn 1");
+    assert_eq!(overworld_door.spawn, Some(1));
+    let crypt_enter = south_path
+        .iter()
+        .find(|n| n.map == "twin_crypt" && n.method == "enter")
+        .expect("Expected re-entry into twin_crypt spawn 1");
+    assert_eq!(crypt_enter.spawn, Some(1));
+
+    // North-wing to south-wing across instances exits spawn 0, crosses overworld, and enters spawn 1
+    let cross_wing_path = pf
+        .get_path_nodes(
+            "twin_crypt",
+            10.0,
+            0.0,
+            "twin_crypt",
+            180.0,
+            0.0,
+            Some(&south_opts),
+        )
+        .expect("Expected cross-wing route via overworld");
+    let north_exit = cross_wing_path
+        .iter()
+        .find(|n| n.map == "overworld" && n.method == "door")
+        .unwrap();
+    let south_enter = cross_wing_path
+        .iter()
+        .find(|n| n.map == "twin_crypt" && n.method == "enter")
+        .unwrap();
+    assert_eq!(north_exit.spawn, Some(0));
+    assert_eq!(south_enter.spawn, Some(1));
+}
+
+#[test]
+fn test_distinct_instances_respect_get_within() {
+    let g = build_instanced_crypt_world();
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    // Start (10, 0) is already within 30px of (20, 0) geometrically, yet sits in a different room
+    let opts = PathOptions {
+        get_within: Some(30.0),
+        from_instance: Some("inst_a".to_string()),
+        to_instance: Some("inst_b".to_string()),
+        keys: Some(vec!["cryptkey".to_string()]),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("crypt", 10.0, 0.0, "crypt", 20.0, 0.0, Some(&opts))
+        .expect("Expected getWithin path to exit inst_a and enter inst_b");
+
+    assert!(path.iter().any(|n| n.map == "cave" && n.method == "door"));
+    assert!(path.iter().any(|n| n.map == "crypt" && n.method == "enter"));
+    let last = path.last().unwrap();
+    assert_eq!(last.map, "crypt");
+    assert!((last.x - 20.0).abs() <= 30.0 + 1e-4);
+}

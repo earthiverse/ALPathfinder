@@ -112,6 +112,10 @@ pub struct PathOptions {
     pub get_within: Option<f32>,
     #[serde(default)]
     pub keys: Option<Vec<String>>,
+    #[serde(default, rename = "fromInstance")]
+    pub from_instance: Option<String>,
+    #[serde(default, rename = "toInstance")]
+    pub to_instance: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -280,11 +284,9 @@ pub fn prepare(g_js: JsValue, exclude_maps: Option<JsValue>) -> Result<(), JsVal
 
 pub fn get_path_nodes(
     map_from_name: &str,
-    // TODO: Add instance
     x_from: f32,
     y_from: f32,
     map_to_name: &str,
-    // TODO: Add instance
     x_to: f32,
     y_to: f32,
     options: Option<&PathOptions>,
@@ -309,11 +311,9 @@ pub fn get_path_nodes(
 #[wasm_bindgen(js_name = getPath, skip_typescript)]
 pub fn get_path(
     map_from_name: &str,
-    // TODO: Add instance
     x_from: f32,
     y_from: f32,
     map_to_name: &str,
-    // TODO: Add instance
     x_to: f32,
     y_to: f32,
     options: Option<JsValue>,
