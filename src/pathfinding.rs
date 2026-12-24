@@ -1,4 +1,4 @@
-use petgraph::stable_graph::{NodeIndex, StableGraph};
+use petgraph::stable_graph::{EdgeIndex, NodeIndex, StableGraph};
 use petgraph::visit::{EdgeRef, NodeIndexable};
 use rustc_hash::FxHashSet;
 use spade::handles::FixedVertexHandle;
@@ -16,6 +16,7 @@ use crate::walkability::{can_walk_on_map, is_walkable_face_handle, is_walkable_v
 use crate::{PathMethod, PathNode, PathOptions};
 
 const NO_PARENT: u32 = u32::MAX;
+const NO_EDGE: u32 = u32::MAX;
 const VIRTUAL_GOAL: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug)]
@@ -42,7 +43,7 @@ pub(crate) struct ResolvedEndpoints<'a> {
 }
 
 struct AstarResult {
-    nodes: Vec<NodeIndex>,
+    steps: Vec<(NodeIndex, Option<EdgeIndex>)>,
     goal_point: Point2<f32>,
     has_initial_town_warp: bool,
 }
@@ -84,6 +85,7 @@ struct AstarScratch {
     seen_generation: Vec<u32>,
     g_scores: Vec<f32>,
     came_from: Vec<u32>,
+    came_from_edge: Vec<u32>,
     started_with_town: Vec<bool>,
     goal_generation: Vec<u32>,
     goal_costs: Vec<f32>,
@@ -97,6 +99,7 @@ impl AstarScratch {
             self.seen_generation.resize(state_bound, 0);
             self.g_scores.resize(state_bound, 0.0);
             self.came_from.resize(state_bound, NO_PARENT);
+            self.came_from_edge.resize(state_bound, NO_EDGE);
             self.started_with_town.resize(state_bound, false);
         }
         if self.goal_generation.len() < node_bound {
@@ -181,11 +184,9 @@ fn normalize_instance<'a>(instance: Option<&'a str>, map_name: &str) -> Option<&
 }
 
 #[derive(Clone, Copy)]
-struct TravelCostRules<'a> {
+struct TravelCostRules {
     base_speed: f32,
     is_bank_endpoint: bool,
-    is_town_avoided: bool,
-    allowed_keys: Option<&'a FxHashSet<&'a str>>,
 }
 
 #[inline]
@@ -572,6 +573,7 @@ impl PathfinderState {
                     scratch.seen_generation[slot] = generation;
                     scratch.g_scores[slot] = start.cost;
                     scratch.came_from[slot] = NO_PARENT;
+                    scratch.came_from_edge[slot] = NO_EDGE;
                     scratch.started_with_town[slot] = start.is_town_warp;
                     let is_before_exit = heuristic_target.must_reenter_target_map;
                     scratch.open.push(QueueState {
@@ -595,7 +597,7 @@ impl PathfinderState {
                     }
                     let goal_node = best_goal_parent?;
                     let goal_point = scratch.goal_points[goal_node.index()];
-                    let mut nodes = Vec::new();
+                    let mut steps = Vec::new();
                     let mut cur_raw = goal_node.index() as u32;
                     let mut root_slot = goal_node.index();
                     while cur_raw != NO_PARENT {
@@ -606,13 +608,16 @@ impl PathfinderState {
                         } else {
                             cur_slot
                         };
-                        nodes.push(NodeIndex::new(node_idx));
+                        let edge_raw = scratch.came_from_edge[cur_slot];
+                        let edge_idx =
+                            (edge_raw != NO_EDGE).then(|| EdgeIndex::new(edge_raw as usize));
+                        steps.push((NodeIndex::new(node_idx), edge_idx));
                         cur_raw = scratch.came_from[cur_slot];
                     }
                     let has_initial_town_warp = scratch.started_with_town[root_slot];
-                    nodes.reverse();
+                    steps.reverse();
                     return Some(AstarResult {
-                        nodes,
+                        steps,
                         goal_point,
                         has_initial_town_warp,
                     });
@@ -692,6 +697,7 @@ impl PathfinderState {
                         scratch.seen_generation[v_slot] = generation;
                         scratch.g_scores[v_slot] = next_g;
                         scratch.came_from[v_slot] = u_slot as u32;
+                        scratch.came_from_edge[v_slot] = edge.id().index() as u32;
                         scratch.open.push(QueueState {
                             f_score: next_g + heuristic_fn(v, next_before_exit),
                             g_score: next_g,
@@ -899,8 +905,6 @@ impl PathfinderState {
         let cost_rules = TravelCostRules {
             base_speed: opts.base_speed,
             is_bank_endpoint,
-            is_town_avoided: opts.is_town_avoided,
-            allowed_keys: opts.allowed_keys.as_ref(),
         };
         let avoided_map_vec = self.build_avoided_map_vec(opts.avoid_maps);
         let no_town_map_id = if endpoints.must_reenter_target_map {
@@ -929,13 +933,7 @@ impl PathfinderState {
                 map: endpoints.to.map,
                 point: search.goal_point,
             };
-            let built = build_path(
-                self,
-                &search.nodes,
-                goal,
-                cost_rules,
-                search.has_initial_town_warp,
-            );
+            let built = build_path(self, &search.steps, goal, search.has_initial_town_warp);
             let simplified = simplify_path(self, &built, endpoints.from);
             let candidate_path = refine(simplified);
             let candidate_cost =
@@ -1032,7 +1030,7 @@ fn path_travel_cost(
     state: &PathfinderState,
     path: &[PathNode],
     origin: MapPoint<'_>,
-    rules: TravelCostRules<'_>,
+    rules: TravelCostRules,
 ) -> f32 {
     let mut total = 0.0_f32;
     let mut cur_map = origin.map;
@@ -1167,55 +1165,24 @@ fn simplify_path(
 
 fn build_path(
     state: &PathfinderState,
-    path: &[NodeIndex],
+    steps: &[(NodeIndex, Option<EdgeIndex>)],
     destination: MapPoint<'_>,
-    rules: TravelCostRules<'_>,
     has_initial_town_warp: bool,
 ) -> Vec<PathNode> {
     let graph = &state.graph;
-    let mut path_nodes: Vec<PathNode> = Vec::with_capacity(path.len() + 1);
-    for (i, &idx) in path.iter().enumerate() {
+    let mut path_nodes: Vec<PathNode> = Vec::with_capacity(steps.len() + 1);
+    for (i, &(idx, edge_idx)) in steps.iter().enumerate() {
         let node = &graph[idx];
         if node.is_hub {
             // Skip zero-cost exit hubs so the next transition step reads its edge directly from the hub
             continue;
         }
 
-        // Get the method from the edge leading TO this node
-        let edge = if i == 0 {
-            has_initial_town_warp.then_some(&Edge::Town)
+        // Read the exact edge recorded during A* rather than re-scanning parallel edges
+        let edge = if i == 0 && has_initial_town_warp {
+            Some(&Edge::Town)
         } else {
-            graph
-                .edges_connecting(path[i - 1], idx)
-                .filter(|e| !rules.is_town_avoided || !matches!(e.weight(), Edge::Town))
-                .filter(|e| match e.weight() {
-                    Edge::Enter(data) => {
-                        is_enter_key_allowed(data.1.as_deref(), rules.allowed_keys)
-                    }
-                    _ => true,
-                })
-                .min_by(|e1, e2| {
-                    let c1 = get_edge_cost(
-                        e1.weight(),
-                        e1.source(),
-                        e1.target(),
-                        graph,
-                        rules.base_speed,
-                        rules.is_bank_endpoint,
-                        &state.maps,
-                    );
-                    let c2 = get_edge_cost(
-                        e2.weight(),
-                        e2.source(),
-                        e2.target(),
-                        graph,
-                        rules.base_speed,
-                        rules.is_bank_endpoint,
-                        &state.maps,
-                    );
-                    c1.total_cmp(&c2)
-                })
-                .map(|e| e.weight())
+            edge_idx.and_then(|e| graph.edge_weight(e))
         };
 
         path_nodes.push(PathNode {
