@@ -392,3 +392,30 @@ fn test_off_vertex_target_picks_shorter_wall_side() {
         .expect("Expected reverse path around wall");
     assert!(path[0].y < 0.0);
 }
+
+#[test]
+fn test_reversed_wall_lines_still_block() {
+    let mut g = GData::default();
+    let map_data = GMap {
+        spawns: vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), map_data);
+    // Provide wall endpoints in descending order (max before min)
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[50, 100, -100]]),
+            y_lines: Some(vec![[50, 100, -100]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "main").expect("prepare main");
+
+    assert!(!pf.is_walkable("main", 50.0, 0.0));
+    assert!(!pf.is_walkable("main", 0.0, 50.0));
+    assert!(!pf.can_walk_path("main", 0.0, 0.0, 100.0, 0.0));
+    assert!(!pf.can_walk_path("main", 0.0, 0.0, 0.0, 100.0));
+}

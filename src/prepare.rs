@@ -230,41 +230,39 @@ impl PathfinderState {
         let is_bank = map_name.starts_with("bank");
 
         let mut clip = Clipper64::new();
+        let mut rect_buf = vec![Point::new(0_i64, 0_i64); 4];
+        let mut add_wall_rect = |x_from: i64, x_to: i64, y_from: i64, y_to: i64| {
+            rect_buf[0] = Point::new(x_from, y_from);
+            rect_buf[1] = Point::new(x_to, y_from);
+            rect_buf[2] = Point::new(x_to, y_to);
+            rect_buf[3] = Point::new(x_from, y_to);
+            clip.base.add_path(&rect_buf, PathType::Subject, false);
+        };
 
         if let Some(v) = &geometry.y_lines {
             for &[y, x0, x1] in v {
-                let y_from = (y - BASE_VN - 1) as i64;
-                let y_to = (y + BASE_V + 1) as i64;
-                let x_from = (x0 - BASE_H - 1) as i64;
-                let x_to = (x1 + BASE_H + 1) as i64;
-                clip.base.add_path(
-                    &vec![
-                        Point::new(x_from, y_from),
-                        Point::new(x_to, y_from),
-                        Point::new(x_to, y_to),
-                        Point::new(x_from, y_to),
-                    ],
-                    PathType::Subject,
-                    false,
+                let y = i64::from(y);
+                let x_min = i64::from(x0.min(x1));
+                let x_max = i64::from(x0.max(x1));
+                add_wall_rect(
+                    x_min - i64::from(BASE_H) - 1,
+                    x_max + i64::from(BASE_H) + 1,
+                    y - i64::from(BASE_VN) - 1,
+                    y + i64::from(BASE_V) + 1,
                 );
             }
         }
 
         if let Some(v) = &geometry.x_lines {
             for &[x, y0, y1] in v {
-                let x_from = (x - BASE_H - 1) as i64;
-                let x_to = (x + BASE_H + 1) as i64;
-                let y_from = (y0 - BASE_VN - 1) as i64;
-                let y_to = (y1 + BASE_V + 1) as i64;
-                clip.base.add_path(
-                    &vec![
-                        Point::new(x_from, y_from),
-                        Point::new(x_to, y_from),
-                        Point::new(x_to, y_to),
-                        Point::new(x_from, y_to),
-                    ],
-                    PathType::Subject,
-                    false,
+                let x = i64::from(x);
+                let y_min = i64::from(y0.min(y1));
+                let y_max = i64::from(y0.max(y1));
+                add_wall_rect(
+                    x - i64::from(BASE_H) - 1,
+                    x + i64::from(BASE_H) + 1,
+                    y_min - i64::from(BASE_VN) - 1,
+                    y_max + i64::from(BASE_V) + 1,
                 );
             }
         }
