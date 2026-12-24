@@ -18,10 +18,10 @@ const NO_PARENT: u32 = u32::MAX;
 const VIRTUAL_GOAL: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct SearchStart {
-    pub(crate) node: NodeIndex,
-    pub(crate) cost: f32,
-    pub(crate) is_town_warp: bool,
+struct SearchStart {
+    node: NodeIndex,
+    cost: f32,
+    is_town_warp: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -31,10 +31,18 @@ pub(crate) struct TerminalGoal {
     pub(crate) point: Point2<f32>,
 }
 
-pub(crate) struct AstarResult {
-    pub(crate) nodes: Vec<NodeIndex>,
-    pub(crate) goal_point: Point2<f32>,
-    pub(crate) has_initial_town_warp: bool,
+#[derive(Clone, Copy)]
+pub(crate) struct ResolvedEndpoints<'a> {
+    pub(crate) from: MapPoint<'a>,
+    pub(crate) to: MapPoint<'a>,
+    pub(crate) start_map_id: usize,
+    pub(crate) end_map_id: usize,
+}
+
+struct AstarResult {
+    nodes: Vec<NodeIndex>,
+    goal_point: Point2<f32>,
+    has_initial_town_warp: bool,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -111,14 +119,14 @@ thread_local! {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct HeuristicTarget {
-    pub(crate) map_id: usize,
-    pub(crate) point: Point2<f32>,
-    pub(crate) radius: f32,
-    pub(crate) base_speed: f32,
-    pub(crate) is_bank_endpoint: bool,
-    pub(crate) can_use_town: bool,
-    pub(crate) no_town_map_id: Option<usize>,
+struct HeuristicTarget {
+    map_id: usize,
+    point: Point2<f32>,
+    radius: f32,
+    base_speed: f32,
+    is_bank_endpoint: bool,
+    can_use_town: bool,
+    no_town_map_id: Option<usize>,
 }
 
 pub(crate) struct ResolvedPathOptions<'a> {
@@ -150,10 +158,22 @@ impl<'a> ResolvedPathOptions<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct TravelCostRules {
-    pub(crate) base_speed: f32,
-    pub(crate) is_bank_endpoint: bool,
-    pub(crate) is_town_avoided: bool,
+struct TravelCostRules {
+    base_speed: f32,
+    is_bank_endpoint: bool,
+    is_town_avoided: bool,
+}
+
+#[inline]
+pub(crate) fn move_node(target: MapPoint<'_>) -> PathNode {
+    PathNode {
+        map: target.map.to_string(),
+        x: target.point.x,
+        y: target.point.y,
+        method: "move",
+        spawn: None,
+        key: None,
+    }
 }
 
 #[inline]
@@ -395,7 +415,7 @@ impl PathfinderState {
         anchors
     }
 
-    pub(crate) fn collect_search_starts(
+    fn collect_search_starts(
         &self,
         from: MapPoint<'_>,
         start_map_id: usize,
@@ -442,7 +462,7 @@ impl PathfinderState {
         starts
     }
 
-    pub(crate) fn astar_multi(
+    fn astar_multi(
         &self,
         starts: &[SearchStart],
         heuristic_target: &HeuristicTarget,
@@ -612,7 +632,10 @@ impl PathfinderState {
             && !self.map_distances[start_map_id * map_count + end_map_id].is_infinite()
     }
 
-    pub(crate) fn build_avoided_map_vec(&self, avoid_maps: &[String]) -> Vec<bool> {
+    fn build_avoided_map_vec(&self, avoid_maps: &[String]) -> Vec<bool> {
+        if avoid_maps.is_empty() {
+            return Vec::new();
+        }
         let avoided_map_name_set: FxHashSet<&str> = avoid_maps.iter().map(String::as_str).collect();
         self.maps
             .iter()
@@ -713,7 +736,7 @@ impl PathfinderState {
         min_h.is_finite().then_some(min_h)
     }
 
-    pub(crate) fn estimate_to_goal(
+    fn estimate_to_goal(
         &self,
         current_map_id: usize,
         current_point: Point2<f32>,
@@ -740,6 +763,88 @@ impl PathfinderState {
         min_h
     }
 
+    pub(crate) fn search_and_select_path<F>(
+        &self,
+        endpoints: ResolvedEndpoints<'_>,
+        radius: f32,
+        opts: &ResolvedPathOptions<'_>,
+        terminal_goals: &[TerminalGoal],
+        direct_best: Option<(f32, Point2<f32>)>,
+        refine: F,
+    ) -> Option<Vec<PathNode>>
+    where
+        F: FnOnce(Vec<PathNode>) -> Vec<PathNode>,
+    {
+        let mut best_candidate: Option<(f32, Vec<PathNode>)> = direct_best.map(|(cost, pt)| {
+            let direct_target = MapPoint {
+                map: endpoints.to.map,
+                point: pt,
+            };
+            (cost, vec![move_node(direct_target)])
+        });
+
+        if terminal_goals.is_empty() {
+            return best_candidate.map(|(_, path)| path);
+        }
+
+        let starts = self.collect_search_starts(
+            endpoints.from,
+            endpoints.start_map_id,
+            opts.base_speed,
+            opts.is_town_avoided,
+        );
+        if starts.is_empty() {
+            return best_candidate.map(|(_, path)| path);
+        }
+
+        let is_bank_endpoint =
+            self.map_is_bank(endpoints.start_map_id) || self.map_is_bank(endpoints.end_map_id);
+        let cost_rules = TravelCostRules {
+            base_speed: opts.base_speed,
+            is_bank_endpoint,
+            is_town_avoided: opts.is_town_avoided,
+        };
+        let avoided_map_vec = self.build_avoided_map_vec(opts.avoid_maps);
+        let heuristic_target = HeuristicTarget {
+            map_id: endpoints.end_map_id,
+            point: endpoints.to.point,
+            radius,
+            base_speed: opts.base_speed,
+            is_bank_endpoint,
+            can_use_town: !opts.is_town_avoided,
+            no_town_map_id: Some(endpoints.start_map_id),
+        };
+
+        // Run one multi-source search covering walk anchors, initial town warp, and map leave
+        if let Some(search) =
+            self.astar_multi(&starts, &heuristic_target, &avoided_map_vec, terminal_goals)
+        {
+            let goal = MapPoint {
+                map: endpoints.to.map,
+                point: search.goal_point,
+            };
+            let built = build_path(
+                self,
+                &search.nodes,
+                goal,
+                cost_rules,
+                search.has_initial_town_warp,
+            );
+            let simplified = simplify_path(self, &built, endpoints.from);
+            let candidate_path = refine(simplified);
+            let candidate_cost =
+                path_travel_cost(self, &candidate_path, endpoints.from, cost_rules);
+            if best_candidate
+                .as_ref()
+                .is_none_or(|(best_cost, _)| candidate_cost < *best_cost)
+            {
+                best_candidate = Some((candidate_cost, candidate_path));
+            }
+        }
+
+        best_candidate.map(|(_, path)| path)
+    }
+
     pub(crate) fn get_path_nodes(
         &self,
         from: MapPoint<'_>,
@@ -759,53 +864,36 @@ impl PathfinderState {
             return None;
         }
 
-        if let Some(radius) = resolved.within_radius {
-            return self.get_path_within(from, to, radius, &resolved);
-        }
-
-        let direct_dist = dist_points_f32(from.point, to.point);
-        let direct_cost = direct_dist / resolved.base_speed;
-        let mut best_candidate: Option<(f32, Vec<PathNode>)> = None;
-
-        if from.map == to.map
-            && self.can_walk_path(from.map, from.point.x, from.point.y, to.point.x, to.point.y)
-        {
-            let direct_path = vec![PathNode {
-                map: to.map.to_string(),
-                x: to.point.x,
-                y: to.point.y,
-                method: "move",
-                spawn: None,
-                key: None,
-            }];
-            if resolved.is_town_avoided || direct_cost < TOWN_WARP_COST {
-                // Direct walk is unobstructed and faster than any town warp
-                return Some(direct_path);
-            }
-            best_candidate = Some((direct_cost, direct_path));
-        }
-
         let start_map_id = *self.map_indices.get(from.map)?;
         let end_map_id = *self.map_indices.get(to.map)?;
-
         if !self.is_map_reachable(start_map_id, end_map_id) {
             return None;
         }
 
-        let starts = self.collect_search_starts(
+        let endpoints = ResolvedEndpoints {
             from,
+            to,
             start_map_id,
-            resolved.base_speed,
-            resolved.is_town_avoided,
-        );
-        if starts.is_empty() {
-            return best_candidate.map(|(_, path)| path);
-        }
-        let end_anchors = self.find_walkable_anchors(to);
-        if end_anchors.is_empty() {
-            return best_candidate.map(|(_, path)| path);
+            end_map_id,
+        };
+
+        if let Some(radius) = resolved.within_radius {
+            return self.get_path_within(endpoints, radius, &resolved);
         }
 
+        let mut direct_best: Option<(f32, Point2<f32>)> = None;
+        if start_map_id == end_map_id
+            && self.can_walk_path(from.map, from.point.x, from.point.y, to.point.x, to.point.y)
+        {
+            let direct_cost = dist_points_f32(from.point, to.point) / resolved.base_speed;
+            if resolved.is_town_avoided || direct_cost < TOWN_WARP_COST {
+                // Direct walk is unobstructed and faster than any town warp
+                return Some(vec![move_node(to)]);
+            }
+            direct_best = Some((direct_cost, to.point));
+        }
+
+        let end_anchors = self.find_walkable_anchors(to);
         let terminal_goals: Vec<TerminalGoal> = end_anchors
             .into_iter()
             .map(|(node, dist)| TerminalGoal {
@@ -815,52 +903,18 @@ impl PathfinderState {
             })
             .collect();
 
-        let is_bank_endpoint = self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
-        let cost_rules = TravelCostRules {
-            base_speed: resolved.base_speed,
-            is_bank_endpoint,
-            is_town_avoided: resolved.is_town_avoided,
-        };
-        let avoided_map_vec = self.build_avoided_map_vec(resolved.avoid_maps);
-        let heuristic_target = HeuristicTarget {
-            map_id: end_map_id,
-            point: to.point,
-            radius: 0.0,
-            base_speed: resolved.base_speed,
-            is_bank_endpoint,
-            can_use_town: !resolved.is_town_avoided,
-            no_town_map_id: Some(start_map_id),
-        };
-
-        // Run one multi-source search covering walk anchors, initial town warp, and map leave
-        if let Some(search) = self.astar_multi(
-            &starts,
-            &heuristic_target,
-            &avoided_map_vec,
+        self.search_and_select_path(
+            endpoints,
+            0.0,
+            &resolved,
             &terminal_goals,
-        ) {
-            let built = build_path(
-                self,
-                &search.nodes,
-                to,
-                cost_rules,
-                search.has_initial_town_warp,
-            );
-            let simplified = simplify_path(self, &built, from);
-            let candidate_cost = path_travel_cost(self, &simplified, from, cost_rules);
-            if best_candidate
-                .as_ref()
-                .is_none_or(|(best_cost, _)| candidate_cost < *best_cost)
-            {
-                best_candidate = Some((candidate_cost, simplified));
-            }
-        }
-
-        best_candidate.map(|(_, path)| path)
+            direct_best,
+            std::convert::identity,
+        )
     }
 }
 
-pub(crate) fn path_travel_cost(
+fn path_travel_cost(
     state: &PathfinderState,
     path: &[PathNode],
     origin: MapPoint<'_>,
@@ -906,7 +960,7 @@ pub(crate) fn path_travel_cost(
     total
 }
 
-pub(crate) fn simplify_path(
+fn simplify_path(
     state: &PathfinderState,
     path: &[PathNode],
     origin: MapPoint<'_>,
@@ -1004,7 +1058,7 @@ pub(crate) fn simplify_path(
     simplified
 }
 
-pub(crate) fn build_path(
+fn build_path(
     state: &PathfinderState,
     path: &[NodeIndex],
     destination: MapPoint<'_>,
@@ -1084,14 +1138,7 @@ pub(crate) fn build_path(
     if path_nodes.last().is_none_or(|n| {
         n.x != destination.point.x || n.y != destination.point.y || n.map != destination.map
     }) {
-        path_nodes.push(PathNode {
-            map: destination.map.to_string(),
-            x: destination.point.x,
-            y: destination.point.y,
-            method: "move",
-            spawn: None,
-            key: None,
-        });
+        path_nodes.push(move_node(destination));
     }
 
     path_nodes

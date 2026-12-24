@@ -10,8 +10,7 @@ use crate::geometry::{
     point_toward_target_within,
 };
 use crate::pathfinding::{
-    HeuristicTarget, ResolvedPathOptions, TOWN_WARP_COST, TerminalGoal, TravelCostRules,
-    build_path, path_travel_cost, simplify_path,
+    ResolvedEndpoints, ResolvedPathOptions, TOWN_WARP_COST, TerminalGoal, move_node,
 };
 use crate::state::{Cdt, MapPoint, PathfinderState};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
@@ -187,23 +186,18 @@ fn collect_walkable_faces_in_disk(
 impl PathfinderState {
     pub(crate) fn get_path_within(
         &self,
-        from: MapPoint<'_>,
-        to: MapPoint<'_>,
+        endpoints: ResolvedEndpoints<'_>,
         radius: f32,
         opts: &ResolvedPathOptions<'_>,
     ) -> Option<Vec<PathNode>> {
-        if !from.is_finite() || !to.is_finite() {
-            return None;
-        }
-
-        let start_map_id = *self.map_indices.get(from.map)?;
-        let end_map_id = *self.map_indices.get(to.map)?;
+        let ResolvedEndpoints {
+            from,
+            to,
+            start_map_id,
+            end_map_id,
+        } = endpoints;
         let start_grid = self.grid_by_id(start_map_id)?;
         let end_grid = self.grid_by_id(end_map_id)?;
-
-        if !self.is_map_reachable(start_map_id, end_map_id) {
-            return None;
-        }
 
         if !is_walkable_grid(start_grid, from.point.x, from.point.y) {
             return None;
@@ -320,90 +314,14 @@ impl PathfinderState {
             }
         }
 
-        if terminal_goals.is_empty() && direct_best.is_none() {
-            return None;
-        }
-
-        // Single-pass graph search across walk anchors, initial town warp, and map leave
-        let starts =
-            self.collect_search_starts(from, start_map_id, opts.base_speed, opts.is_town_avoided);
-        if starts.is_empty() {
-            return direct_best.map(|(_, pt)| {
-                vec![move_node(MapPoint {
-                    map: to.map,
-                    point: pt,
-                })]
-            });
-        }
-
-        let is_bank_endpoint = self.map_is_bank(start_map_id) || self.map_is_bank(end_map_id);
-        let cost_rules = TravelCostRules {
-            base_speed: opts.base_speed,
-            is_bank_endpoint,
-            is_town_avoided: opts.is_town_avoided,
-        };
-        let avoided_map_vec = self.build_avoided_map_vec(opts.avoid_maps);
-        let heuristic_target = HeuristicTarget {
-            map_id: end_map_id,
-            point: to.point,
+        self.search_and_select_path(
+            endpoints,
             radius,
-            base_speed: opts.base_speed,
-            is_bank_endpoint,
-            can_use_town: !opts.is_town_avoided,
-            no_town_map_id: Some(start_map_id),
-        };
-
-        let mut best_candidate: Option<(f32, Vec<PathNode>)> = direct_best.map(|(cost, pt)| {
-            (
-                cost,
-                vec![move_node(MapPoint {
-                    map: to.map,
-                    point: pt,
-                })],
-            )
-        });
-
-        if let Some(search) = self.astar_multi(
-            &starts,
-            &heuristic_target,
-            &avoided_map_vec,
+            opts,
             &terminal_goals,
-        ) {
-            let goal = MapPoint {
-                map: to.map,
-                point: search.goal_point,
-            };
-            let built = build_path(
-                self,
-                &search.nodes,
-                goal,
-                cost_rules,
-                search.has_initial_town_warp,
-            );
-            let simplified = simplify_path(self, &built, from);
-            let refined = refine_within_path(end_grid, simplified, &walkable_faces, to, radius);
-            let candidate_cost = path_travel_cost(self, &refined, from, cost_rules);
-            if best_candidate
-                .as_ref()
-                .is_none_or(|(best_cost, _)| candidate_cost < *best_cost)
-            {
-                best_candidate = Some((candidate_cost, refined));
-            }
-        }
-
-        best_candidate.map(|(_, path)| path)
-    }
-}
-
-#[inline]
-fn move_node(target: MapPoint<'_>) -> PathNode {
-    PathNode {
-        map: target.map.to_string(),
-        x: target.point.x,
-        y: target.point.y,
-        method: "move",
-        spawn: None,
-        key: None,
+            direct_best,
+            |path| refine_within_path(end_grid, path, &walkable_faces, to, radius),
+        )
     }
 }
 
