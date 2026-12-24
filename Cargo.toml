@@ -6,13 +6,14 @@ description = "A Rust/WASM Pathfinder for Adventure.Land"
 repository = "https://github.com/earthiverse/ALPathfinder"
 license = "MIT"
 edition = "2024"
+rust-version = "1.88"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 clipper2-rust = "1.0.3"
-petgraph = "0.8"
+petgraph = { version = "0.8", default-features = false, features = ["std", "stable_graph"] }
 serde = { version = "1.0", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 spade = "2.15"
@@ -39,7 +40,6 @@ wasm-opt = [
     "--enable-reference-types",
     "--enable-multivalue",
     "--precompute-propagate",
-    "-ffm",
     "--signature-pruning",
     "--optimize-added-constants",
     "--low-memory-unused",
