@@ -188,6 +188,8 @@ test("types match exported WASM functions", () => {
   assert.match(dts, /export function clear\(\): void;/);
   assert.match(dts, /export function prepareMap\(g: GData, map: MapKey\): boolean;/);
   assert.match(dts, /keys\?:\s*ItemKey\[\];/);
+  assert.match(dts, /fromInstance\?:\s*string;/);
+  assert.match(dts, /toInstance\?:\s*string;/);
   assert.doesNotMatch(dts, /"unknown"/);
 });
 
@@ -399,6 +401,12 @@ test("getPath rejects invalid options shape", () => {
   assert.throws(() => {
     ALPathfinder.getPath("main", 0, 0, "main", 30, 0, { keys: "cryptkey" });
   });
+  assert.throws(() => {
+    ALPathfinder.getPath("main", 0, 0, "main", 30, 0, { fromInstance: 123 });
+  });
+  assert.throws(() => {
+    ALPathfinder.getPath("main", 0, 0, "main", 30, 0, { toInstance: true });
+  });
 });
 
 test("getPath filters key-locked doors", () => {
@@ -454,6 +462,89 @@ test("getPath filters key-locked doors", () => {
   });
   assert.notEqual(unlockedPath, null);
   assert.equal(unlockedPath.at(-1)?.map, "crypt");
+});
+
+test("getPath routes across distinct instances", () => {
+  const g = createFixtureG();
+  g.geometry.crypt = {
+    min_x: -50,
+    max_x: 50,
+    min_y: -50,
+    max_y: 50,
+    x_lines: [
+      [-50, -50, 50],
+      [50, -50, 50],
+    ],
+    y_lines: [
+      [-50, -50, 50],
+      [50, -50, 50],
+    ],
+  };
+  g.maps.crypt = {
+    name: "Crypt",
+    spawns: [[0, 0]],
+    doors: [[0, 0, 10, 10, "cave", 0, 0]],
+  };
+  g.maps.cave.doors = [[0, 0, 10, 10, "crypt", 0, 0, "key", "cryptkey"]];
+
+  ALPathfinder.prepare(g);
+
+  const sameInstancePath = ALPathfinder.getPath(
+    "crypt",
+    10,
+    0,
+    "crypt",
+    25,
+    0,
+    {
+      fromInstance: "inst_a",
+      toInstance: "inst_a",
+    },
+  );
+  assert.deepEqual(sameInstancePath, [
+    {
+      map: "crypt",
+      x: 25,
+      y: 0,
+      method: "move",
+    },
+  ]);
+
+  const distinctInstancePath = ALPathfinder.getPath(
+    "crypt",
+    10,
+    0,
+    "crypt",
+    25,
+    0,
+    {
+      fromInstance: "inst_a",
+      toInstance: "inst_b",
+      keys: ["cryptkey"],
+    },
+  );
+  assert.notEqual(distinctInstancePath, null);
+  assert.equal(
+    distinctInstancePath.some(
+      (step) => step.map === "cave" && step.method === "door",
+    ),
+    true,
+  );
+  assert.equal(
+    distinctInstancePath.some(
+      (step) =>
+        step.map === "crypt" &&
+        step.method === "enter" &&
+        step.key === "cryptkey",
+    ),
+    true,
+  );
+  assert.deepEqual(distinctInstancePath.at(-1), {
+    map: "crypt",
+    x: 25,
+    y: 0,
+    method: "move",
+  });
 });
 
 test("findClosestWalkable projects out of wall", () => {

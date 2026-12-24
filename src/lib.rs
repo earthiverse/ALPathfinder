@@ -72,6 +72,10 @@ export interface PathOptions {
   getWithin?: number;
   /** Item keys available to unlock key-gated doors. Omit to allow all key doors. */
   keys?: ItemKey[];
+  /** Active instance ID at the starting position (such as `character.in`). */
+  fromInstance?: string;
+  /** Target instance ID at the destination when routing to a specific dungeon room. */
+  toInstance?: string;
 }
 
 export function getPath(
