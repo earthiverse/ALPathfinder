@@ -261,6 +261,40 @@ test("prepare preserves state on error", () => {
   assert.equal(ALPathfinder.isWalkable("cave", 0, 0), true);
 });
 
+test("prepare ignores heavy unused G fields and rejects malformed wall lines", () => {
+  const g = createFixtureG();
+  // Unused Adventure Land rendering and monster fields should never be read across WASM
+  defineThrowingGetter(g.geometry.main, "tiles");
+  defineThrowingGetter(g.geometry.main, "placements");
+  defineThrowingGetter(g.maps.main, "monsters");
+  defineThrowingGetter(g.maps.main, "quirks");
+
+  ALPathfinder.prepare(g);
+  assert.equal(ALPathfinder.isWalkable("main", 0, 0), true);
+  assert.equal(ALPathfinder.isWalkable("main", 50, 0), false);
+
+  // Malformed x_lines or y_lines should throw and keep previously prepared state intact
+  const badLineCases = [
+    { x_lines: "not_an_array" },
+    { x_lines: [[10, 20]] },
+    { x_lines: [[10.5, 0, 100]] },
+    { y_lines: [[2147483648, 0, 100]] },
+  ];
+  for (const badGeom of badLineCases) {
+    assert.throws(() => {
+      ALPathfinder.prepareMap(
+        {
+          maps: { broken: { spawns: [[0, 0]], doors: [] } },
+          geometry: { broken: badGeom },
+          npcs: {},
+        },
+        "broken",
+      );
+    });
+  }
+  assert.equal(ALPathfinder.isWalkable("main", 0, 0), true);
+});
+
 test("prepare caches transporter for reload", () => {
   const g = createFixtureG();
   g.maps.main.doors = [];
