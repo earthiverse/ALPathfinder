@@ -8,7 +8,8 @@ use std::collections::{BinaryHeap, HashMap};
 
 use crate::SafeWalkPoint;
 use crate::geometry::{
-    closest_point_on_triangle_f64, dist_sq_f64, dist_sq_point_to_segment_f64, point_to_f64,
+    closest_point_on_triangle_f64, dist_points_f32, dist_sq_f64, dist_sq_point_to_segment_f64,
+    point_to_f64,
 };
 use crate::state::{Cdt, MapData, PathfinderState};
 
@@ -602,9 +603,7 @@ impl PathfinderState {
             });
         }
 
-        let dx = x_to - x_from;
-        let dy = y_to - y_from;
-        let dist = (dx * dx + dy * dy).sqrt();
+        let dist = dist_points_f32(p1, p2);
 
         if dist <= f32::EPSILON {
             return Some(SafeWalkPoint {

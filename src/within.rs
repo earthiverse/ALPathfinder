@@ -9,10 +9,8 @@ use crate::geometry::{
     dist_sq_point_to_segment_f64, is_point_in_triangle_f64, point_to_f64,
     point_toward_target_within,
 };
-use crate::pathfinding::{
-    ResolvedEndpoints, ResolvedPathOptions, TOWN_WARP_COST, TerminalGoal, move_node,
-};
-use crate::state::{Cdt, MapPoint, PathfinderState};
+use crate::pathfinding::{ResolvedEndpoints, ResolvedPathOptions, TerminalGoal, move_node};
+use crate::state::{Cdt, MapPoint, PathfinderState, TOWN_WARP_COST};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
 
 fn is_valid_within_point(grid: &Cdt, q: Point2<f32>, target: (f64, f64), radius: f64) -> bool {

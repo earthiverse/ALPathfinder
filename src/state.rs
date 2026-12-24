@@ -4,7 +4,15 @@ use spade::{ConstrainedDelaunayTriangulation, HasPosition, HierarchyHintGenerato
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-pub(crate) const BANK_PENALTY: f32 = 120.0; // Deincentivize moving through bank
+use crate::geometry::dist_points_f32;
+
+pub(crate) const DEFAULT_SPEED: f32 = 50.0;
+pub(crate) const DOOR_COST: f32 = 0.812;
+pub(crate) const ENTER_COST: f32 = 0.812;
+pub(crate) const LEAVE_COST: f32 = 0.812;
+pub(crate) const TRANSPORT_COST: f32 = 3.2;
+pub(crate) const TOWN_WARP_COST: f32 = 3.812;
+pub(crate) const BANK_PENALTY: f32 = 120.0; // Discourage routing through bank maps unless start or goal is a bank
 
 #[inline]
 pub(crate) fn point_key(point: Point2<f32>) -> [u32; 2] {
@@ -63,16 +71,6 @@ pub(crate) struct Node {
     pub(crate) is_hub: bool,
 }
 
-impl Eq for Node {}
-
-impl std::hash::Hash for Node {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.map_id.hash(state);
-        point_key(self.point).hash(state);
-        self.is_hub.hash(state);
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) enum Edge {
     Walk(f32),
@@ -105,15 +103,10 @@ impl ExitReach {
     pub(crate) fn min_walk_distance(&self, point: Point2<f32>) -> f32 {
         match *self {
             Self::Anywhere => 0.0,
-            Self::Circle { center, radius } => {
-                let dx = point.x - center.x;
-                let dy = point.y - center.y;
-                ((dx * dx + dy * dy).sqrt() - radius).max(0.0)
-            }
+            Self::Circle { center, radius } => (dist_points_f32(point, center) - radius).max(0.0),
             Self::Rect { min, max } => {
-                let dx = (min.x - point.x).max(point.x - max.x).max(0.0);
-                let dy = (min.y - point.y).max(point.y - max.y).max(0.0);
-                (dx * dx + dy * dy).sqrt()
+                let clamped = Point2::new(point.x.clamp(min.x, max.x), point.y.clamp(min.y, max.y));
+                dist_points_f32(point, clamped)
             }
         }
     }

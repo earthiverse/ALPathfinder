@@ -8,11 +8,12 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use crate::geometry::dist_points_f32;
-use crate::state::{BANK_PENALTY, Edge, MapData, MapPoint, Node, PathfinderState};
+use crate::state::{
+    BANK_PENALTY, DEFAULT_SPEED, DOOR_COST, ENTER_COST, Edge, LEAVE_COST, MapData, MapPoint, Node,
+    PathfinderState, TOWN_WARP_COST, TRANSPORT_COST,
+};
 use crate::walkability::{can_walk_on_map, is_walkable_face_handle, is_walkable_vertex_handle};
 use crate::{PathNode, PathOptions};
-
-pub(crate) const TOWN_WARP_COST: f32 = 3.812;
 
 const NO_PARENT: u32 = u32::MAX;
 const VIRTUAL_GOAL: u32 = u32::MAX;
@@ -149,7 +150,7 @@ impl<'a> ResolvedPathOptions<'a> {
         let base_speed = options
             .and_then(|o| o.speed)
             .filter(|&s| s.is_finite() && s > 0.0)
-            .unwrap_or(50.0);
+            .unwrap_or(DEFAULT_SPEED);
         let avoid_maps = options.and_then(|o| o.avoid_maps.as_deref()).unwrap_or(&[]);
         let is_town_avoided = options.and_then(|o| o.avoid_town).unwrap_or(false);
         let within_radius = options
@@ -224,10 +225,10 @@ pub(crate) fn get_edge_cost(
     match weight {
         Edge::Walk(dist) => *dist / base_speed,
         Edge::Hub => 0.0,
-        Edge::Transport(_) => 3.2,
+        Edge::Transport(_) => TRANSPORT_COST,
         Edge::Town => TOWN_WARP_COST,
         Edge::Door(_) => {
-            let mut cost = 0.812;
+            let mut cost = DOOR_COST;
             if start_or_end_is_bank {
                 return cost;
             }
@@ -244,8 +245,8 @@ pub(crate) fn get_edge_cost(
             }
             cost
         }
-        Edge::Enter(_) => 0.812,
-        Edge::Leave(_) => 0.812,
+        Edge::Enter(_) => ENTER_COST,
+        Edge::Leave(_) => LEAVE_COST,
     }
 }
 
@@ -1044,9 +1045,9 @@ fn path_travel_cost(
                 step_dist / rules.base_speed
             }
             "town" => TOWN_WARP_COST,
-            "transport" => 3.2,
+            "transport" => TRANSPORT_COST,
             "door" => {
-                let mut cost = 0.812;
+                let mut cost = DOOR_COST;
                 if !rules.is_bank_endpoint {
                     let source_is_bank = state
                         .map_indices
@@ -1062,7 +1063,8 @@ fn path_travel_cost(
                 }
                 cost
             }
-            "enter" | "leave" => 0.812,
+            "enter" => ENTER_COST,
+            "leave" => LEAVE_COST,
             _ => 0.0,
         };
         total += step_cost;
@@ -1219,7 +1221,7 @@ fn build_path(
                         rules.is_bank_endpoint,
                         &state.maps,
                     );
-                    c1.partial_cmp(&c2).unwrap_or(std::cmp::Ordering::Equal)
+                    c1.total_cmp(&c2)
                 })
                 .map(|e| e.weight())
         };

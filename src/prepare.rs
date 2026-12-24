@@ -10,9 +10,10 @@ use std::collections::{HashMap, VecDeque};
 use std::mem;
 
 use crate::g::{GData, GGeometry, GMap};
+use crate::geometry::dist_points_f32;
 use crate::state::{
-    Cdt, CdtVertex, CheatPath, Edge, ExitReach, KeyGate, MapData, MapExit, Node, OutgoingLink,
-    PathfinderState, point_key,
+    Cdt, CdtVertex, CheatPath, DOOR_COST, Edge, ExitReach, KeyGate, LEAVE_COST, MapData, MapExit,
+    Node, OutgoingLink, PathfinderState, TRANSPORT_COST, point_key,
 };
 use crate::walkability::{is_walkable_grid, is_walkable_vertex_handle};
 
@@ -541,7 +542,7 @@ impl PathfinderState {
                 target_map: door.target_map,
                 target_spawn: door.target_spawn,
                 edge: door.edge,
-                exit_cost: 0.812,
+                exit_cost: DOOR_COST,
             });
         }
 
@@ -572,7 +573,7 @@ impl PathfinderState {
                         target_map: destination_map_name.clone(),
                         target_spawn: destination_spawn_index as usize,
                         edge: Edge::Transport(destination_spawn_index),
-                        exit_cost: 3.2,
+                        exit_cost: TRANSPORT_COST,
                     });
                 }
             }
@@ -593,7 +594,7 @@ impl PathfinderState {
                 target_map: "main".to_string(),
                 target_spawn: 0,
                 edge: Edge::Leave(0),
-                exit_cost: 0.812,
+                exit_cost: LEAVE_COST,
             });
         }
 
@@ -627,9 +628,7 @@ impl PathfinderState {
 
             let pos1 = p1.position();
             let pos2 = p2.position();
-            let dx = pos2.x - pos1.x;
-            let dy = pos2.y - pos1.y;
-            let dist = (dx * dx + dy * dy).sqrt();
+            let dist = dist_points_f32(pos1, pos2);
 
             self.graph.add_edge(p1_index, p2_index, Edge::Walk(dist));
             self.graph.add_edge(p2_index, p1_index, Edge::Walk(dist));
@@ -689,9 +688,7 @@ impl PathfinderState {
             }
         }
 
-        let dx = cp.x2 - cp.x1;
-        let dy = cp.y2 - cp.y1;
-        let dist = (dx * dx + dy * dy).sqrt();
+        let dist = dist_points_f32(p1, p2);
 
         self.graph.add_edge(node_a, node_b, Edge::Walk(dist));
         self.graph.add_edge(node_b, node_a, Edge::Walk(dist));
@@ -738,9 +735,7 @@ impl PathfinderState {
         }
         for anchor_idx in anchors {
             let anchor_pos = self.graph[anchor_idx].point;
-            let dx = anchor_pos.x - point.x;
-            let dy = anchor_pos.y - point.y;
-            let dist = (dx * dx + dy * dy).sqrt();
+            let dist = dist_points_f32(anchor_pos, point);
             self.graph.add_edge(new_idx, anchor_idx, Edge::Walk(dist));
             self.graph.add_edge(anchor_idx, new_idx, Edge::Walk(dist));
         }
