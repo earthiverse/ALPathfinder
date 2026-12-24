@@ -37,39 +37,6 @@ export interface SafeWalkPoint {
   y: number;
 }
 
-export function addCheatPath(
-  map: MapKey,
-  x_from: number,
-  y_from: number,
-  x_to: number,
-  y_to: number,
-): void;
-
-export function removeCheatPath(
-  map: MapKey,
-  x_from: number,
-  y_from: number,
-  x_to: number,
-  y_to: number,
-): boolean;
-
-export function canWalkPath(
-  map: MapKey,
-  x_from: number,
-  y_from: number,
-  x_to: number,
-  y_to: number,
-): boolean;
-
-export function clear(): void;
-
-export function findClosestWalkable(
-  map: MapKey,
-  x: number,
-  y: number,
-  maxDistance?: number,
-): SafeWalkPoint | null;
-
 export interface PathOptions {
   /** How fast your character can walk. */
   speed?: number;
@@ -85,85 +52,6 @@ export interface PathOptions {
   fromInstance?: string;
   /** Target instance ID at the destination when routing to a specific dungeon room. */
   toInstance?: string;
-}
-
-export function getPath(
-  map_from: MapKey,
-  x_from: number,
-  y_from: number,
-  map_to: MapKey,
-  x_to: number,
-  y_to: number,
-  options?: PathOptions,
-): PathNode[] | null;
-
-export function getSafeWalkTo(
-  map: MapKey,
-  x_from: number,
-  y_from: number,
-  x_to: number,
-  y_to: number,
-): SafeWalkPoint | null;
-
-export function isWalkable(map: MapKey, x: number, y: number): boolean;
-
-export function prepare(g: GData, exclude_maps?: MapKey[]): void;
-
-export function prepareMap(g: GData, map: MapKey): boolean;
-
-export function removeMap(map: MapKey): void;
-
-export class Pathfinder {
-  constructor();
-  free(): void;
-  addCheatPath(
-    map: MapKey,
-    x_from: number,
-    y_from: number,
-    x_to: number,
-    y_to: number,
-  ): void;
-  removeCheatPath(
-    map: MapKey,
-    x_from: number,
-    y_from: number,
-    x_to: number,
-    y_to: number,
-  ): boolean;
-  canWalkPath(
-    map: MapKey,
-    x_from: number,
-    y_from: number,
-    x_to: number,
-    y_to: number,
-  ): boolean;
-  clear(): void;
-  findClosestWalkable(
-    map: MapKey,
-    x: number,
-    y: number,
-    maxDistance?: number,
-  ): SafeWalkPoint | null;
-  getPath(
-    map_from: MapKey,
-    x_from: number,
-    y_from: number,
-    map_to: MapKey,
-    x_to: number,
-    y_to: number,
-    options?: PathOptions,
-  ): PathNode[] | null;
-  getSafeWalkTo(
-    map: MapKey,
-    x_from: number,
-    y_from: number,
-    x_to: number,
-    y_to: number,
-  ): SafeWalkPoint | null;
-  isWalkable(map: MapKey, x: number, y: number): boolean;
-  prepare(g: GData, exclude_maps?: MapKey[]): void;
-  prepareMap(g: GData, map: MapKey): boolean;
-  removeMap(map: MapKey): void;
 }"#;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -245,7 +133,7 @@ fn to_nullable_js_value<T: Serialize>(value: Option<T>) -> Result<JsValue, JsVal
     }
 }
 
-#[wasm_bindgen(skip_typescript)]
+#[wasm_bindgen]
 pub struct Pathfinder(PathfinderState);
 
 impl Default for Pathfinder {
@@ -266,56 +154,76 @@ impl Pathfinder {
     }
 
     #[wasm_bindgen(js_name = addCheatPath)]
-    pub fn add_cheat_path(&mut self, map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
-        self.0.add_cheat_path(map, x1, y1, x2, y2);
+    pub fn add_cheat_path(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+        x_from: f32,
+        y_from: f32,
+        x_to: f32,
+        y_to: f32,
+    ) {
+        self.0.add_cheat_path(map, x_from, y_from, x_to, y_to);
     }
 
     #[wasm_bindgen(js_name = removeCheatPath)]
-    pub fn remove_cheat_path(&mut self, map: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
-        self.0.remove_cheat_path(map, x1, y1, x2, y2)
+    pub fn remove_cheat_path(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+        x_from: f32,
+        y_from: f32,
+        x_to: f32,
+        y_to: f32,
+    ) -> bool {
+        self.0.remove_cheat_path(map, x_from, y_from, x_to, y_to)
     }
 
     #[wasm_bindgen(js_name = prepare)]
     pub fn prepare_js(
         &mut self,
-        g_js: JsValue,
-        exclude_maps: Option<JsValue>,
+        #[wasm_bindgen(unchecked_param_type = "GData")] g: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "MapKey[]")] exclude_maps: Option<JsValue>,
     ) -> Result<(), JsValue> {
         let excluded_maps = parse_excluded_maps(exclude_maps)?;
-        let world = crate::wasm::extract_prepared_world(&g_js, &excluded_maps)?;
+        let world = crate::wasm::extract_prepared_world(&g, &excluded_maps)?;
         self.apply_prepared_world(world);
         Ok(())
     }
 
     #[wasm_bindgen(js_name = prepareMap)]
-    pub fn prepare_map_js(&mut self, g_js: JsValue, map_name: &str) -> Result<bool, JsValue> {
-        let inputs = crate::wasm::extract_single_map(&g_js, map_name)?;
-        Ok(self.apply_single_map(map_name, inputs))
+    pub fn prepare_map_js(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "GData")] g: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+    ) -> Result<bool, JsValue> {
+        let inputs = crate::wasm::extract_single_map(&g, map)?;
+        Ok(self.apply_single_map(map, inputs))
     }
 
     #[wasm_bindgen(js_name = removeMap)]
-    pub fn remove_map(&mut self, map_name: &str) {
-        self.0.remove_map(map_name);
+    pub fn remove_map(&mut self, #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str) {
+        self.0.remove_map(map);
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[wasm_bindgen(js_name = getPath)]
+    #[wasm_bindgen(js_name = getPath, unchecked_return_type = "PathNode[] | null")]
     pub fn get_path_js(
         &self,
-        map_from_name: &str,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] map_from: &str,
         x_from: f32,
         y_from: f32,
-        map_to_name: &str,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] map_to: &str,
         x_to: f32,
         y_to: f32,
-        options: Option<JsValue>,
+        #[wasm_bindgen(unchecked_optional_param_type = "PathOptions | number")] options: Option<
+            JsValue,
+        >,
     ) -> Result<JsValue, JsValue> {
         let options = parse_js_path_options(options)?;
         let path = self.get_path_nodes(
-            map_from_name,
+            map_from,
             x_from,
             y_from,
-            map_to_name,
+            map_to,
             x_to,
             y_to,
             options.as_ref(),
@@ -323,37 +231,49 @@ impl Pathfinder {
         to_nullable_js_value(path)
     }
 
-    #[wasm_bindgen(js_name = findClosestWalkable)]
+    #[wasm_bindgen(js_name = findClosestWalkable, unchecked_return_type = "SafeWalkPoint | null")]
     pub fn find_closest_walkable_js(
         &self,
-        map_name: &str,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
         x: f32,
         y: f32,
         max_distance: Option<f32>,
     ) -> Result<JsValue, JsValue> {
-        to_nullable_js_value(self.find_closest_walkable(map_name, x, y, max_distance))
+        to_nullable_js_value(self.find_closest_walkable(map, x, y, max_distance))
     }
 
     #[wasm_bindgen(js_name = isWalkable)]
-    pub fn is_walkable(&self, map_name: &str, x: f32, y: f32) -> bool {
-        self.0.is_walkable(map_name, x, y)
+    pub fn is_walkable(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        self.0.is_walkable(map, x, y)
     }
 
     #[wasm_bindgen(js_name = canWalkPath)]
-    pub fn can_walk_path(&self, map_name: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
-        self.0.can_walk_path(map_name, x1, y1, x2, y2)
+    pub fn can_walk_path(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+        x_from: f32,
+        y_from: f32,
+        x_to: f32,
+        y_to: f32,
+    ) -> bool {
+        self.0.can_walk_path(map, x_from, y_from, x_to, y_to)
     }
 
-    #[wasm_bindgen(js_name = getSafeWalkTo)]
+    #[wasm_bindgen(js_name = getSafeWalkTo, unchecked_return_type = "SafeWalkPoint | null")]
     pub fn get_safe_walk_to_js(
         &self,
-        map_name: &str,
+        #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
         x_from: f32,
         y_from: f32,
         x_to: f32,
         y_to: f32,
     ) -> Result<JsValue, JsValue> {
-        to_nullable_js_value(self.get_safe_walk_node(map_name, x_from, y_from, x_to, y_to))
+        to_nullable_js_value(self.get_safe_walk_node(map, x_from, y_from, x_to, y_to))
     }
 }
 
@@ -437,17 +357,29 @@ impl Pathfinder {
     }
 }
 
-#[wasm_bindgen(js_name = addCheatPath, skip_typescript)]
-pub fn add_cheat_path(map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
-    write_default_pathfinder().add_cheat_path(map, x1, y1, x2, y2);
+#[wasm_bindgen(js_name = addCheatPath)]
+pub fn add_cheat_path(
+    #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+    x_from: f32,
+    y_from: f32,
+    x_to: f32,
+    y_to: f32,
+) {
+    write_default_pathfinder().add_cheat_path(map, x_from, y_from, x_to, y_to);
 }
 
-#[wasm_bindgen(js_name = removeCheatPath, skip_typescript)]
-pub fn remove_cheat_path(map: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
-    write_default_pathfinder().remove_cheat_path(map, x1, y1, x2, y2)
+#[wasm_bindgen(js_name = removeCheatPath)]
+pub fn remove_cheat_path(
+    #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+    x_from: f32,
+    y_from: f32,
+    x_to: f32,
+    y_to: f32,
+) -> bool {
+    write_default_pathfinder().remove_cheat_path(map, x_from, y_from, x_to, y_to)
 }
 
-#[wasm_bindgen(skip_typescript)]
+#[wasm_bindgen]
 pub fn clear() {
     write_default_pathfinder().clear();
 }
@@ -460,22 +392,28 @@ pub fn prepare_map(g: &GData, map_name: &str) -> Option<()> {
     write_default_pathfinder().prepare_map(g, map_name)
 }
 
-#[wasm_bindgen(js_name = prepareMap, skip_typescript)]
-pub fn prepare_map_wasm(g_js: JsValue, map_name: &str) -> Result<bool, JsValue> {
+#[wasm_bindgen(js_name = prepareMap)]
+pub fn prepare_map_wasm(
+    #[wasm_bindgen(unchecked_param_type = "GData")] g: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+) -> Result<bool, JsValue> {
     // Parse JS inputs before acquiring the write lock so JS getters cannot re-enter under lock
-    let inputs = crate::wasm::extract_single_map(&g_js, map_name)?;
-    Ok(write_default_pathfinder().apply_single_map(map_name, inputs))
+    let inputs = crate::wasm::extract_single_map(&g, map)?;
+    Ok(write_default_pathfinder().apply_single_map(map, inputs))
 }
 
-#[wasm_bindgen(js_name = removeMap, skip_typescript)]
-pub fn remove_map(map_name: &str) {
-    write_default_pathfinder().remove_map(map_name);
+#[wasm_bindgen(js_name = removeMap)]
+pub fn remove_map(#[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str) {
+    write_default_pathfinder().remove_map(map);
 }
 
-#[wasm_bindgen(skip_typescript)]
-pub fn prepare(g_js: JsValue, exclude_maps: Option<JsValue>) -> Result<(), JsValue> {
+#[wasm_bindgen]
+pub fn prepare(
+    #[wasm_bindgen(unchecked_param_type = "GData")] g: JsValue,
+    #[wasm_bindgen(unchecked_optional_param_type = "MapKey[]")] exclude_maps: Option<JsValue>,
+) -> Result<(), JsValue> {
     let excluded_maps = parse_excluded_maps(exclude_maps)?;
-    let world = crate::wasm::extract_prepared_world(&g_js, &excluded_maps)?;
+    let world = crate::wasm::extract_prepared_world(&g, &excluded_maps)?;
     write_default_pathfinder().apply_prepared_world(world);
     Ok(())
 }
@@ -500,22 +438,24 @@ pub fn get_path_nodes(
     )
 }
 
-#[wasm_bindgen(js_name = getPath, skip_typescript)]
+#[wasm_bindgen(js_name = getPath, unchecked_return_type = "PathNode[] | null")]
 pub fn get_path(
-    map_from_name: &str,
+    #[wasm_bindgen(unchecked_param_type = "MapKey")] map_from: &str,
     x_from: f32,
     y_from: f32,
-    map_to_name: &str,
+    #[wasm_bindgen(unchecked_param_type = "MapKey")] map_to: &str,
     x_to: f32,
     y_to: f32,
-    options: Option<JsValue>,
+    #[wasm_bindgen(unchecked_optional_param_type = "PathOptions | number")] options: Option<
+        JsValue,
+    >,
 ) -> Result<JsValue, JsValue> {
     let options = parse_js_path_options(options)?;
     let path = get_path_nodes(
-        map_from_name,
+        map_from,
         x_from,
         y_from,
-        map_to_name,
+        map_to,
         x_to,
         y_to,
         options.as_ref(),
@@ -532,24 +472,34 @@ pub fn find_closest_walkable(
     read_default_pathfinder().find_closest_walkable(map_name, x, y, max_distance)
 }
 
-#[wasm_bindgen(js_name = findClosestWalkable, skip_typescript)]
+#[wasm_bindgen(js_name = findClosestWalkable, unchecked_return_type = "SafeWalkPoint | null")]
 pub fn find_closest_walkable_wasm(
-    map_name: &str,
+    #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
     x: f32,
     y: f32,
     max_distance: Option<f32>,
 ) -> Result<JsValue, JsValue> {
-    to_nullable_js_value(find_closest_walkable(map_name, x, y, max_distance))
+    to_nullable_js_value(find_closest_walkable(map, x, y, max_distance))
 }
 
-#[wasm_bindgen(js_name = isWalkable, skip_typescript)]
-pub fn is_walkable(map_name: &str, x: f32, y: f32) -> bool {
-    read_default_pathfinder().is_walkable(map_name, x, y)
+#[wasm_bindgen(js_name = isWalkable)]
+pub fn is_walkable(
+    #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+    x: f32,
+    y: f32,
+) -> bool {
+    read_default_pathfinder().is_walkable(map, x, y)
 }
 
-#[wasm_bindgen(js_name = canWalkPath, skip_typescript)]
-pub fn can_walk_path(map_name: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
-    read_default_pathfinder().can_walk_path(map_name, x1, y1, x2, y2)
+#[wasm_bindgen(js_name = canWalkPath)]
+pub fn can_walk_path(
+    #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
+    x_from: f32,
+    y_from: f32,
+    x_to: f32,
+    y_to: f32,
+) -> bool {
+    read_default_pathfinder().can_walk_path(map, x_from, y_from, x_to, y_to)
 }
 
 pub fn get_safe_walk_node(
@@ -562,13 +512,13 @@ pub fn get_safe_walk_node(
     read_default_pathfinder().get_safe_walk_node(map_name, x_from, y_from, x_to, y_to)
 }
 
-#[wasm_bindgen(js_name = getSafeWalkTo, skip_typescript)]
+#[wasm_bindgen(js_name = getSafeWalkTo, unchecked_return_type = "SafeWalkPoint | null")]
 pub fn get_safe_walk_to(
-    map_name: &str,
+    #[wasm_bindgen(unchecked_param_type = "MapKey")] map: &str,
     x_from: f32,
     y_from: f32,
     x_to: f32,
     y_to: f32,
 ) -> Result<JsValue, JsValue> {
-    to_nullable_js_value(get_safe_walk_node(map_name, x_from, y_from, x_to, y_to))
+    to_nullable_js_value(get_safe_walk_node(map, x_from, y_from, x_to, y_to))
 }

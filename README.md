@@ -62,7 +62,7 @@ const safePoint = ALPathfinder.getSafeWalkTo(character.map, character.x, charact
 - `findClosestWalkable(map, x, y, maxDistance?)` returns the nearest walkable `{ map, x, y }` point or `null`. Omit `maxDistance` to search without a distance cap.
 - `getSafeWalkTo(map, x_from, y_from, x_to, y_to)` returns the farthest walkable `{ map, x, y }` point along the straight line from `(x_from, y_from)` toward `(x_to, y_to)`, or `null` if the starting point is not walkable or the map is not loaded.
 
-`getPath` accepts an optional `options` object with any of the following fields:
+`getPath` accepts an optional `options` object (or a numeric `speed` shorthand) with any of the following fields:
 
 - `speed`: How fast your character can walk.
 - `avoidMaps`: Maps that the path may not enter, pass through, or end on.

@@ -186,7 +186,13 @@ test("types match exported WASM functions", () => {
   const dts = readFileSync(pkgDtsUrl, "utf8");
 
   assert.match(dts, /export function clear\(\): void;/);
+  assert.match(dts, /export function prepare\(g: GData, exclude_maps\?: MapKey\[\]\): void;/);
   assert.match(dts, /export function prepareMap\(g: GData, map: MapKey\): boolean;/);
+  assert.match(
+    dts,
+    /export function getPath\([\s\S]*options\?: PathOptions \| number\): PathNode\[\] \| null;/,
+  );
+  assert.match(dts, /export function removeCheatPath\(/);
   assert.match(dts, /keys\?:\s*ItemKey\[\];/);
   assert.match(dts, /fromInstance\?:\s*string;/);
   assert.match(dts, /toInstance\?:\s*string;/);
