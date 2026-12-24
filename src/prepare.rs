@@ -14,7 +14,7 @@ use crate::state::{
     Cdt, CdtVertex, CheatPath, Edge, ExitReach, KeyGate, MapData, MapExit, Node, OutgoingLink,
     PathfinderState, point_key,
 };
-use crate::walkability::is_walkable_grid;
+use crate::walkability::{is_walkable_grid, is_walkable_vertex_handle};
 
 const BASE_H: i32 = 8;
 const BASE_V: i32 = 7;
@@ -70,10 +70,38 @@ fn add_exit_hub(
     hub_node
 }
 
-fn flood_fill_holes(triangulation: &mut Cdt, spawn_points: Vec<FixedVertexHandle>) {
+fn flood_fill_holes(triangulation: &mut Cdt, spawn_points: &[FixedVertexHandle]) {
+    if triangulation.all_vertices_on_line() {
+        // Collinear maps have no inner faces; walk connected edges from spawns so 1D routes stay walkable
+        let mut visited: FxHashSet<FixedVertexHandle> = FxHashSet::default();
+        let mut queue: VecDeque<FixedVertexHandle> = VecDeque::new();
+        for &vertex in spawn_points {
+            if visited.insert(vertex) {
+                queue.push_back(vertex);
+            }
+        }
+        while let Some(vertex) = queue.pop_front() {
+            let neighbors: Vec<_> = triangulation
+                .vertex(vertex)
+                .out_edges()
+                .map(|e| (e.as_undirected().fix(), e.to().fix()))
+                .collect();
+            for (undirected, next_vertex) in neighbors {
+                let data = triangulation.undirected_edge_data_mut(undirected);
+                if mem::replace(&mut data.data_mut().reachable, true) || data.is_constraint_edge() {
+                    continue;
+                }
+                if visited.insert(next_vertex) {
+                    queue.push_back(next_vertex);
+                }
+            }
+        }
+        return;
+    }
+
     let mut queue: VecDeque<FixedDirectedEdgeHandle> = VecDeque::new();
 
-    for vertex in spawn_points {
+    for &vertex in spawn_points {
         for edge in triangulation.vertex(vertex).out_edges() {
             queue.push_back(edge.fix());
         }
@@ -91,6 +119,16 @@ fn flood_fill_holes(triangulation: &mut Cdt, spawn_points: Vec<FixedVertexHandle
                 queue.push_back(edge.rev());
             }
         }
+    }
+}
+
+fn reset_reachability(triangulation: &mut Cdt) {
+    let edges: Vec<_> = triangulation.undirected_edges().map(|e| e.fix()).collect();
+    for edge in edges {
+        triangulation
+            .undirected_edge_data_mut(edge)
+            .data_mut()
+            .reachable = false;
     }
 }
 
@@ -218,13 +256,6 @@ impl PathfinderState {
         {
             return None;
         }
-        if map
-            .doors
-            .iter()
-            .any(|door| (door.spawn_from as usize) >= map.spawns.len())
-        {
-            return None;
-        }
 
         let map_id = self.allocate_map_id(map_name);
         let is_bank = map_name.starts_with("bank");
@@ -314,10 +345,29 @@ impl PathfinderState {
             spawns.push(handle);
         }
 
-        let mut hub_nodes: Vec<NodeIndex> = Vec::new();
-        let mut outgoing_links: Vec<OutgoingLink> = Vec::new();
+        // Flood fill before inserting door/transporter points so wall interiors can be rejected
+        flood_fill_holes(&mut triangulation, &spawns);
 
-        for door in map.doors.iter() {
+        let mut inserted_extra_vertices = false;
+
+        // Collect valid doors and insert only walkable door-box points into the mesh
+        struct PendingDoor {
+            rect_min: Point2<f32>,
+            rect_max: Point2<f32>,
+            spawn_point: Point2<f32>,
+            spawn_node: NodeIndex,
+            target_map: String,
+            target_spawn: usize,
+            edge: Edge,
+        }
+
+        let spawn_nodes: Vec<NodeIndex> = spawns
+            .iter()
+            .map(|&s| triangulation.vertex(s).data().node_index)
+            .collect();
+
+        let mut pending_doors: Vec<PendingDoor> = Vec::with_capacity(map.doors.len());
+        for door in &map.doors {
             if !door.x.is_finite()
                 || !door.y.is_finite()
                 || !door.width.is_finite()
@@ -328,13 +378,16 @@ impl PathfinderState {
             let Some(&[spawn_x, spawn_y]) = map.spawns.get(door.spawn_from as usize) else {
                 continue;
             };
+            let Some(&spawn_node) = spawn_nodes.get(door.spawn_from as usize) else {
+                continue;
+            };
             let half_w = door.width * 0.5;
             let half_h = door.height * 0.5;
 
-            let rect_min_x = spawn_x - half_w - DOOR_RADIUS;
-            let rect_min_y = door.y - door.height - DOOR_RADIUS;
-            let rect_max_x = spawn_x + half_w + DOOR_RADIUS;
-            let rect_max_y = door.y + DOOR_RADIUS;
+            let rect_min_x = (door.x - half_w).min(door.x + half_w) - DOOR_RADIUS;
+            let rect_max_x = (door.x - half_w).max(door.x + half_w) + DOOR_RADIUS;
+            let rect_min_y = (door.y - door.height).min(door.y) - DOOR_RADIUS;
+            let rect_max_y = (door.y - door.height).max(door.y) + DOOR_RADIUS;
             if !rect_min_x.is_finite()
                 || !rect_min_y.is_finite()
                 || !rect_max_x.is_finite()
@@ -343,49 +396,28 @@ impl PathfinderState {
                 continue;
             }
 
-            let points = [
+            let door_points = [
                 // Bottom middle
-                Point2::new(spawn_x, spawn_y),
+                Point2::new(door.x, door.y),
                 // Corners
-                Point2::new(spawn_x - half_w, spawn_y),
-                Point2::new(spawn_x + half_w, spawn_y),
-                Point2::new(spawn_x + half_w, spawn_y - door.height),
-                Point2::new(spawn_x - half_w, spawn_y - door.height),
+                Point2::new(door.x - half_w, door.y),
+                Point2::new(door.x + half_w, door.y),
+                Point2::new(door.x + half_w, door.y - door.height),
+                Point2::new(door.x - half_w, door.y - door.height),
                 // Mid points
-                Point2::new(spawn_x - half_w, spawn_y - half_h),
-                Point2::new(spawn_x + half_w, spawn_y - half_h),
-                Point2::new(spawn_x, spawn_y - door.height),
+                Point2::new(door.x - half_w, door.y - half_h),
+                Point2::new(door.x + half_w, door.y - half_h),
+                Point2::new(door.x, door.y - door.height),
             ];
 
-            let edge = if door.requires_key {
-                Edge::Enter(Box::new((door.spawn_to, door.key.clone())))
-            } else {
-                Edge::Door(door.spawn_to)
-            };
-
-            let mut source_nodes: Vec<NodeIndex> = triangulation
-                .get_vertices_in_rectangle(
-                    Point2::new(rect_min_x, rect_min_y),
-                    Point2::new(rect_max_x, rect_max_y),
-                )
-                .map(|n| n.data().node_index)
-                .collect();
-
-            // Enclose both the door query box and inserted spawn points so heuristic walk estimates never overshoot
-            let mut reach_min_x = rect_min_x.min(rect_max_x);
-            let mut reach_max_x = rect_min_x.max(rect_max_x);
-            let mut reach_min_y = rect_min_y.min(rect_max_y);
-            let mut reach_max_y = rect_min_y.max(rect_max_y);
-
-            for point in points {
-                if !point.x.is_finite() || !point.y.is_finite() {
+            for point in door_points {
+                if !is_walkable_grid(&triangulation, point.x, point.y) {
                     continue;
                 }
-                reach_min_x = reach_min_x.min(point.x);
-                reach_max_x = reach_max_x.max(point.x);
-                reach_min_y = reach_min_y.min(point.y);
-                reach_max_y = reach_max_y.max(point.y);
-
+                let key = point_key(point);
+                if local_nodes.contains_key(&key) {
+                    continue;
+                }
                 let node_index = get_or_add_local_node(
                     &mut self.graph,
                     &mut local_nodes,
@@ -393,41 +425,44 @@ impl PathfinderState {
                     map_id,
                     point,
                 );
-                let _ = triangulation.insert(CdtVertex { point, node_index });
-                source_nodes.push(node_index);
+                if triangulation
+                    .insert(CdtVertex { point, node_index })
+                    .is_ok()
+                {
+                    inserted_extra_vertices = true;
+                }
             }
 
-            let hub_node = add_exit_hub(
-                &mut self.graph,
-                &mut hub_nodes,
-                map_id,
-                Point2::new(spawn_x, spawn_y),
-                source_nodes,
-            );
+            let edge = if door.requires_key {
+                Edge::Enter(Box::new((door.spawn_to, door.key.clone())))
+            } else {
+                Edge::Door(door.spawn_to)
+            };
 
-            outgoing_links.push(OutgoingLink {
-                hub_node,
-                reach: ExitReach::Rect {
-                    min: Point2::new(reach_min_x, reach_min_y),
-                    max: Point2::new(reach_max_x, reach_max_y),
-                },
+            pending_doors.push(PendingDoor {
+                rect_min: Point2::new(rect_min_x, rect_min_y),
+                rect_max: Point2::new(rect_max_x, rect_max_y),
+                spawn_point: Point2::new(spawn_x, spawn_y),
+                spawn_node,
                 target_map: door.map_to.clone(),
                 target_spawn: door.spawn_to as usize,
                 edge,
-                exit_cost: 0.812,
             });
         }
 
-        // Add nodes for transporters
-        if let Some(npcs) = &map.npcs {
+        // Collect valid transporter positions and insert walkable ones into the mesh
+        let mut transporter_points: Vec<Point2<f32>> = Vec::new();
+        let active_transporter_places = transporter_places.or(self.transporter_places.as_ref());
+        if let Some(npcs) = &map.npcs
+            && let Some(places) = active_transporter_places
+            && places
+                .keys()
+                .any(|destination_map_name| destination_map_name != map_name)
+        {
             for npc in npcs.iter() {
                 if npc.id != "transporter" {
                     continue;
                 }
-                let Some(places) = transporter_places.or(self.transporter_places.as_ref()) else {
-                    continue;
-                };
-
                 for &[x, y] in npc
                     .position
                     .iter()
@@ -437,58 +472,111 @@ impl PathfinderState {
                         continue;
                     }
                     let point = Point2 { x, y };
-                    let node_index = get_or_add_local_node(
-                        &mut self.graph,
-                        &mut local_nodes,
-                        &mut map_nodes,
-                        map_id,
-                        point,
-                    );
-                    if triangulation
-                        .insert(CdtVertex { point, node_index })
-                        .is_err()
+                    transporter_points.push(point);
+
+                    // Transporters on pedestals sit inside walls; only add mesh vertices on walkable floor
+                    if is_walkable_grid(&triangulation, x, y)
+                        && !local_nodes.contains_key(&point_key(point))
                     {
-                        continue;
-                    }
-
-                    let has_other_destination = places
-                        .keys()
-                        .any(|destination_map_name| destination_map_name != map_name);
-                    if !has_other_destination {
-                        continue;
-                    }
-
-                    let source_nodes: Vec<NodeIndex> = triangulation
-                        .get_vertices_in_circle(point, TRANSPORT_RADIUS_SQUARED)
-                        .map(|n| n.data().node_index)
-                        .collect();
-                    let hub_node =
-                        add_exit_hub(&mut self.graph, &mut hub_nodes, map_id, point, source_nodes);
-
-                    for (destination_map_name, &destination_spawn_index) in places {
-                        if destination_map_name == map_name {
-                            continue; // Can't transport to same map
+                        let node_index = get_or_add_local_node(
+                            &mut self.graph,
+                            &mut local_nodes,
+                            &mut map_nodes,
+                            map_id,
+                            point,
+                        );
+                        if triangulation
+                            .insert(CdtVertex { point, node_index })
+                            .is_ok()
+                        {
+                            inserted_extra_vertices = true;
                         }
-                        outgoing_links.push(OutgoingLink {
-                            hub_node,
-                            reach: ExitReach::Circle {
-                                center: point,
-                                radius: TRANSPORT_RADIUS,
-                            },
-                            target_map: destination_map_name.clone(),
-                            target_spawn: destination_spawn_index as usize,
-                            edge: Edge::Transport(destination_spawn_index),
-                            exit_cost: 3.2,
-                        });
                     }
                 }
             }
         }
 
-        let spawn_nodes: Vec<NodeIndex> = spawns
-            .iter()
-            .map(|&s| triangulation.vertex(s).data().node_index)
-            .collect();
+        if inserted_extra_vertices {
+            // Re-run flood fill because inserting vertices splits edges with default reachable = false
+            reset_reachability(&mut triangulation);
+            flood_fill_holes(&mut triangulation, &spawns);
+        }
+
+        let mut hub_nodes: Vec<NodeIndex> = Vec::new();
+        let mut outgoing_links: Vec<OutgoingLink> = Vec::new();
+
+        // Wire door hubs after all mesh vertices and reachability flags are finalized
+        for door in pending_doors {
+            let mut source_nodes: Vec<NodeIndex> = triangulation
+                .get_vertices_in_rectangle(door.rect_min, door.rect_max)
+                .filter(|v| is_walkable_vertex_handle(&triangulation, v.fix()))
+                .map(|v| v.data().node_index)
+                .collect();
+            source_nodes.push(door.spawn_node);
+
+            // Enclose both the door range box and spawn_from so heuristic walk estimates never overshoot
+            let reach_min = Point2::new(
+                door.rect_min.x.min(door.spawn_point.x),
+                door.rect_min.y.min(door.spawn_point.y),
+            );
+            let reach_max = Point2::new(
+                door.rect_max.x.max(door.spawn_point.x),
+                door.rect_max.y.max(door.spawn_point.y),
+            );
+
+            let hub_node = add_exit_hub(
+                &mut self.graph,
+                &mut hub_nodes,
+                map_id,
+                door.spawn_point,
+                source_nodes,
+            );
+
+            outgoing_links.push(OutgoingLink {
+                hub_node,
+                reach: ExitReach::Rect {
+                    min: reach_min,
+                    max: reach_max,
+                },
+                target_map: door.target_map,
+                target_spawn: door.target_spawn,
+                edge: door.edge,
+                exit_cost: 0.812,
+            });
+        }
+
+        // Wire transporter hubs using only walkable vertices inside interaction radius
+        if let Some(places) = active_transporter_places {
+            for point in transporter_points {
+                let source_nodes: Vec<NodeIndex> = triangulation
+                    .get_vertices_in_circle(point, TRANSPORT_RADIUS_SQUARED)
+                    .filter(|v| is_walkable_vertex_handle(&triangulation, v.fix()))
+                    .map(|v| v.data().node_index)
+                    .collect();
+                if source_nodes.is_empty() {
+                    continue;
+                }
+                let hub_node =
+                    add_exit_hub(&mut self.graph, &mut hub_nodes, map_id, point, source_nodes);
+
+                for (destination_map_name, &destination_spawn_index) in places {
+                    if destination_map_name == map_name {
+                        continue; // Can't transport to same map
+                    }
+                    outgoing_links.push(OutgoingLink {
+                        hub_node,
+                        reach: ExitReach::Circle {
+                            center: point,
+                            radius: TRANSPORT_RADIUS,
+                        },
+                        target_map: destination_map_name.clone(),
+                        target_spawn: destination_spawn_index as usize,
+                        edge: Edge::Transport(destination_spawn_index),
+                        exit_cost: 3.2,
+                    });
+                }
+            }
+        }
 
         // Add leave logic (leaving sends you to spawn 0 on main)
         if map_name == "jail" || map_name == "cyberland" || is_zone {
@@ -515,8 +603,6 @@ impl PathfinderState {
         } else {
             None
         };
-
-        flood_fill_holes(&mut triangulation, spawns);
 
         if let Some(town_spawn_index) = town_spawn {
             // Only connect secondary spawns (e.g. door arrival spawns) to town spawn, avoiding 20k+ redundant edges

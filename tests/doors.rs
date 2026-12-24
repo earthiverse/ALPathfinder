@@ -491,3 +491,119 @@ fn test_missing_key_blocks_get_within_across_locked_door() {
     assert_eq!(last.map, "crypt");
     assert!((last.x - 15.0).abs() < 1e-3);
 }
+
+#[test]
+fn test_door_uses_door_x_and_skips_bad_spawn_from() {
+    let mut g = GData::default();
+
+    // Door sits at x = 100 while spawn_from sits at x = 0; bad door with spawn_from = 99 should be skipped
+    let main_map = GMap {
+        spawns: vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0], [100.0, 100.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 100.0,
+                y: 0.0,
+                width: 20.0,
+                height: 20.0,
+                map_to: "cave".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+            GDoor {
+                x: 50.0,
+                y: 50.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "cave".to_string(),
+                spawn_to: 0,
+                spawn_from: 99,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("main".to_string(), main_map);
+    g.geometry.insert("main".to_string(), GGeometry::default());
+
+    g.maps.insert(
+        "cave".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+            ..Default::default()
+        },
+    );
+    g.geometry.insert("cave".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    // Map still loaded despite one malformed door
+    assert!(pf.is_walkable("main", 50.0, 50.0));
+
+    // Starting at (100, 0) right at door.x steps directly through the door without walking back to spawn 0
+    let from_door = pf
+        .get_path_nodes("main", 100.0, 0.0, "cave", 0.0, 0.0, None)
+        .expect("Expected direct door transition at door.x");
+    assert_eq!(from_door.len(), 1);
+    assert_eq!(from_door[0].method, "door");
+    assert_eq!(from_door[0].map, "cave");
+}
+
+#[test]
+fn test_transporter_inside_wall_still_wires_floor_nodes() {
+    use alpathfinder::g::{GMapNpc, GNpc};
+    use std::collections::HashMap;
+
+    let mut g = GData::default();
+    // Transporter sits inside the horizontal wall at y = 0 (unwalkable), while spawn at (0, 50) is within 150px
+    g.maps.insert(
+        "hub".to_string(),
+        GMap {
+            spawns: vec![[0.0, 50.0], [200.0, 50.0], [100.0, 200.0]].into_boxed_slice(),
+            npcs: Some(
+                vec![GMapNpc {
+                    id: "transporter".to_string(),
+                    position: Some([0.0, 0.0]),
+                    positions: None,
+                }]
+                .into_boxed_slice(),
+            ),
+            ..Default::default()
+        },
+    );
+    g.geometry.insert(
+        "hub".to_string(),
+        GGeometry {
+            y_lines: Some(vec![[0, -100, 100]]),
+            ..Default::default()
+        },
+    );
+    g.maps.insert(
+        "dest".to_string(),
+        GMap {
+            spawns: vec![[10.0, 20.0]].into_boxed_slice(),
+            ..Default::default()
+        },
+    );
+    g.geometry.insert("dest".to_string(), GGeometry::default());
+    g.npcs.insert(
+        "transporter".to_string(),
+        GNpc {
+            places: Some(HashMap::from([("dest".to_string(), 0)])),
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    assert!(!pf.is_walkable("hub", 0.0, 0.0));
+    let path = pf
+        .get_path_nodes("hub", 0.0, 50.0, "dest", 10.0, 20.0, None)
+        .expect("Expected transport from walkable floor within 150px of wall-mounted transporter");
+    assert_eq!(path.len(), 1);
+    assert_eq!(path[0].method, "transport");
+    assert_eq!(path[0].map, "dest");
+}
