@@ -78,6 +78,7 @@ pub(super) struct QueryHeuristic {
     target_point: Point2<f32>,
     target_radius: f32,
     inv_speed: f32,
+    start_town_bound: f32,
     maps: Vec<MapHeuristic>,
     active_exits: Vec<ActiveExit>,
     pre_exit_exits: Vec<ActiveExit>,
@@ -418,11 +419,30 @@ impl QueryHeuristic {
             pre_exit_exits.sort_unstable_by(|a, b| a.after_exit_cost.total_cmp(&b.after_exit_cost));
         }
 
+        let start_town_bound = if can_use_town
+            && !endpoints.must_reenter_target_map
+            && endpoints.start_map_id < map_count
+            && spawn_counts[endpoints.start_map_id] > 0
+            && state
+                .map_by_id(endpoints.start_map_id)
+                .is_some_and(|m| m.town_spawn.is_some())
+        {
+            let d0 = spawn_dist[spawn_offsets[endpoints.start_map_id]];
+            if d0.is_finite() {
+                TOWN_WARP_COST + d0
+            } else {
+                f32::INFINITY
+            }
+        } else {
+            f32::INFINITY
+        };
+
         Self {
             target_map_id,
             target_point,
             target_radius: radius,
             inv_speed,
+            start_town_bound,
             maps,
             active_exits,
             pre_exit_exits,
@@ -441,6 +461,26 @@ impl QueryHeuristic {
         } else {
             self.is_map_reachable(endpoints.start_map_id)
         }
+    }
+
+    #[inline]
+    pub(super) fn estimate_non_direct(&self, map_id: usize, point: Point2<f32>) -> f32 {
+        let Some(map_h) = self.maps.get(map_id) else {
+            return self.start_town_bound;
+        };
+        let mut best = map_h.town_bound.min(self.start_town_bound);
+        if best > map_h.min_exit_base {
+            for exit in &self.active_exits[map_h.exits.clone()] {
+                if exit.after_exit_cost >= best {
+                    break;
+                }
+                let h = exit.reach.min_walk_distance(point) * self.inv_speed + exit.after_exit_cost;
+                if h < best {
+                    best = h;
+                }
+            }
+        }
+        best
     }
 
     #[inline]

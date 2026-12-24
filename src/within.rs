@@ -8,11 +8,14 @@ use crate::geometry::{
     dist_sq_point_to_segment_f64, is_point_in_triangle_f64, point_to_f64,
     point_toward_target_within,
 };
-use crate::pathfinding::{ResolvedEndpoints, ResolvedPathOptions, TerminalGoal, move_node};
-use crate::state::{Cdt, MapPoint, NodeId, PathfinderState, TOWN_WARP_COST};
+use crate::pathfinding::{
+    DirectCandidate, ResolvedEndpoints, ResolvedPathOptions, TerminalGoal,
+    find_corridor_within_path, move_node, polyline_length, waypoints_to_move_nodes,
+};
+use crate::state::{Cdt, MapData, MapPoint, NodeId, PathfinderState, TOWN_WARP_COST};
 use crate::walkability::{
-    can_walk_segment_on_grid, for_each_seed_face_at_point, is_walkable_face_handle,
-    is_walkable_grid,
+    can_walk_segment_on_grid, for_each_seed_face_at_point, is_cheat_segment_on_map,
+    is_walkable_face_handle, is_walkable_grid,
 };
 use crate::{PathMethod, PathNode};
 
@@ -54,7 +57,7 @@ fn ensure_walkable_in_disk(
     None
 }
 
-fn closest_point_in_face_and_disk(
+pub(crate) fn closest_point_in_face_and_disk(
     grid: &Cdt,
     face: FixedFaceHandle<InnerTag>,
     from: Point2<f32>,
@@ -252,8 +255,9 @@ impl PathfinderState {
             }
         }
 
-        // Direct same-map shortcut
-        let mut direct_best: Option<(f32, Point2<f32>)> = None;
+        // Direct same-map shortcut and navmesh corridor path
+        let mut direct_best: Option<(f32, Vec<PathNode>)> = None;
+        let mut has_corridor_opt = false;
         if !must_reenter_target_map && start_map_id == end_map_id {
             if let Some((d, pt)) =
                 find_direct_within_point(start_grid, &walkable_faces, from.point, to.point, radius)
@@ -269,7 +273,13 @@ impl PathfinderState {
                         point: pt,
                     })]);
                 }
-                direct_best = Some((cost, pt));
+                direct_best = Some((
+                    cost,
+                    vec![move_node(MapPoint {
+                        map: to.map,
+                        point: pt,
+                    })],
+                ));
             } else if walkable_faces.is_empty()
                 && is_walkable_grid(start_grid, from.point.x, from.point.y)
             {
@@ -277,22 +287,58 @@ impl PathfinderState {
                     let pt = goal.point;
                     let cost = dist_f64(point_to_f64(from.point), point_to_f64(pt)) as f32
                         / opts.base_speed;
-                    if direct_best.is_none_or(|(best_cost, _)| cost < best_cost)
+                    if direct_best
+                        .as_ref()
+                        .is_none_or(|(best_cost, _)| cost < *best_cost)
                         && can_walk_segment_on_grid(start_grid, from.point, pt)
                     {
-                        direct_best = Some((cost, pt));
+                        direct_best = Some((
+                            cost,
+                            vec![move_node(MapPoint {
+                                map: to.map,
+                                point: pt,
+                            })],
+                        ));
                     }
                 }
             }
+
+            if let Some(start_map) = self.map_by_id(start_map_id)
+                && let Some(waypoints) = find_corridor_within_path(
+                    self,
+                    start_map,
+                    from.point,
+                    to.point,
+                    radius,
+                    &walkable_faces,
+                )
+            {
+                let corridor_cost = polyline_length(from.point, &waypoints) / opts.base_speed;
+                if direct_best
+                    .as_ref()
+                    .is_none_or(|(best_cost, _)| corridor_cost < *best_cost)
+                {
+                    let nodes = waypoints_to_move_nodes(to.map, from.point, &waypoints);
+                    direct_best = Some((corridor_cost, nodes));
+                }
+                has_corridor_opt = true;
+            }
         }
 
+        let direct_candidate = direct_best.map(|(cost, path)| DirectCandidate {
+            cost,
+            path,
+            is_corridor_optimum: has_corridor_opt,
+        });
+
+        let end_map = self.map_by_id(end_map_id)?;
         self.search_and_select_path(
             endpoints,
             radius,
             opts,
             &terminal_goals,
-            direct_best,
-            |path| refine_within_path(end_grid, path, &walkable_faces, to, radius),
+            direct_candidate,
+            |path| refine_within_path(self, end_map, path, &walkable_faces, to, radius),
         )
     }
 }
@@ -331,7 +377,8 @@ fn find_direct_within_point(
 }
 
 fn refine_within_path(
-    end_grid: &Cdt,
+    state: &PathfinderState,
+    end_map: &MapData,
     mut path: Vec<PathNode>,
     walkable_faces: &[FixedFaceHandle<InnerTag>],
     target: MapPoint<'_>,
@@ -341,11 +388,62 @@ fn refine_within_path(
         return path;
     }
 
+    let end_grid = &end_map.grid;
     // Never shortcut before the final map transition or town warp.
     let stretch_start = path
         .iter()
         .rposition(|n| n.method != PathMethod::Move)
         .unwrap_or(0);
+
+    // Try replacing the final walking leg after a transition with a funnel corridor into the disk
+    if stretch_start + 1 < path.len()
+        && path[stretch_start].method != PathMethod::Move
+        && path[stretch_start].map == target.map
+    {
+        let anchor = Point2::new(path[stretch_start].x, path[stretch_start].y);
+        let tail = &path[stretch_start..];
+        let tail_has_cheat = tail.windows(2).any(|w| {
+            is_cheat_segment_on_map(
+                end_map,
+                Point2::new(w[0].x, w[0].y),
+                Point2::new(w[1].x, w[1].y),
+            )
+        });
+        if !tail_has_cheat {
+            let tail_len: f32 = tail
+                .windows(2)
+                .map(|w| {
+                    dist_f64(
+                        (w[0].x as f64, w[0].y as f64),
+                        (w[1].x as f64, w[1].y as f64),
+                    ) as f32
+                })
+                .sum();
+            if let Some(waypoints) = find_corridor_within_path(
+                state,
+                end_map,
+                anchor,
+                target.point,
+                radius,
+                walkable_faces,
+            ) {
+                let funnel_len = polyline_length(anchor, &waypoints);
+                let new_nodes = waypoints_to_move_nodes(target.map, anchor, &waypoints);
+                if funnel_len + 1e-4 < tail_len
+                    || (funnel_len <= tail_len + 1e-4 && new_nodes.len() < tail.len() - 1)
+                {
+                    path.truncate(stretch_start + 1);
+                    if !(new_nodes.len() == 1
+                        && new_nodes[0].x == anchor.x
+                        && new_nodes[0].y == anchor.y)
+                    {
+                        path.extend(new_nodes);
+                    }
+                    return path;
+                }
+            }
+        }
+    }
 
     let target_t = point_to_f64(target.point);
     let r = radius as f64;

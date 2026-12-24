@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::geometry::dist_points_f32;
-use crate::pathfinding::AstarScratch;
+use crate::pathfinding::{AstarScratch, NavmeshScratch};
 
 pub(crate) const DEFAULT_SPEED: f32 = 50.0;
 pub(crate) const DOOR_COST: f32 = 0.812;
@@ -285,6 +285,7 @@ pub(crate) struct PathfinderState {
     pub(crate) cheat_paths: Vec<CheatPath>,
     pub(crate) transporter_places: Option<HashMap<String, u8>>,
     pub(crate) astar_scratch: Mutex<AstarScratch>,
+    pub(crate) navmesh_scratch: Mutex<NavmeshScratch>,
 }
 
 impl PathfinderState {
@@ -296,6 +297,7 @@ impl PathfinderState {
             cheat_paths: Vec::new(),
             transporter_places: None,
             astar_scratch: Mutex::new(AstarScratch::default()),
+            navmesh_scratch: Mutex::new(NavmeshScratch::default()),
         }
     }
 
@@ -310,6 +312,9 @@ impl PathfinderState {
         self.free_map_ids.clear();
         self.transporter_places = None;
         if let Ok(scratch) = self.astar_scratch.get_mut() {
+            scratch.clear_and_shrink();
+        }
+        if let Ok(scratch) = self.navmesh_scratch.get_mut() {
             scratch.clear_and_shrink();
         }
     }

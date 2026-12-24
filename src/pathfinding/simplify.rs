@@ -1,14 +1,36 @@
 use spade::Point2;
 
 use crate::geometry::dist_points_f32;
+use crate::pathfinding::funnel::{find_corridor_path, polyline_length};
 use crate::pathfinding::move_node;
 use crate::pathfinding::search::StepEdge;
 use crate::state::{
     BANK_PENALTY, DOOR_COST, ENTER_COST, LEAVE_COST, MapPoint, NodeId, PathfinderState, PortalKind,
     TOWN_WARP_COST, TRANSPORT_COST,
 };
-use crate::walkability::can_walk_on_map;
+use crate::walkability::{can_walk_on_map, is_cheat_segment_on_map};
 use crate::{PathMethod, PathNode};
+
+pub(crate) fn waypoints_to_move_nodes(
+    map_name: &str,
+    origin: Point2<f32>,
+    waypoints: &[Point2<f32>],
+) -> Vec<PathNode> {
+    let slice = if waypoints.len() > 1 && waypoints[0] == origin {
+        &waypoints[1..]
+    } else {
+        waypoints
+    };
+    slice
+        .iter()
+        .map(|&pt| {
+            move_node(MapPoint {
+                map: map_name,
+                point: pt,
+            })
+        })
+        .collect()
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct TravelCostRules {
@@ -66,6 +88,7 @@ pub(super) fn simplify_path(
     state: &PathfinderState,
     path: &[PathNode],
     origin: MapPoint<'_>,
+    has_same_map_corridor: bool,
 ) -> Vec<PathNode> {
     if path.is_empty() {
         return vec![];
@@ -150,7 +173,110 @@ pub(super) fn simplify_path(
         i = furthest;
     }
 
-    simplified
+    if has_same_map_corridor
+        && simplified
+            .iter()
+            .all(|n| n.method == PathMethod::Move && n.map == origin.map)
+    {
+        // Caller already evaluated the full same-map navmesh corridor for this endpoint pair
+        return simplified;
+    }
+
+    funnel_smooth_moves(state, simplified, origin)
+}
+
+fn funnel_smooth_moves(
+    state: &PathfinderState,
+    path: Vec<PathNode>,
+    origin: MapPoint<'_>,
+) -> Vec<PathNode> {
+    if path.len() < 2 {
+        return path;
+    }
+
+    let mut result: Vec<PathNode> = Vec::with_capacity(path.len());
+    let mut cur_map = origin.map.to_string();
+    let mut cur_point = origin.point;
+    let mut i = 0usize;
+
+    while i < path.len() {
+        if path[i].method != PathMethod::Move || path[i].map != cur_map {
+            let node = path[i].clone();
+            cur_map = node.map.clone();
+            cur_point = Point2::new(node.x, node.y);
+            result.push(node);
+            i += 1;
+            continue;
+        }
+
+        // Collect a contiguous same-map walking stretch, stopping before any cheat segment
+        let map_data = state.map_by_name(&cur_map);
+        let stretch_start_idx = i;
+        let mut stretch_end_idx = i;
+        let mut prev_pt = cur_point;
+        let mut has_cheat_edge = false;
+
+        while stretch_end_idx < path.len()
+            && path[stretch_end_idx].method == PathMethod::Move
+            && path[stretch_end_idx].map == cur_map
+        {
+            let next_pt = Point2::new(path[stretch_end_idx].x, path[stretch_end_idx].y);
+            if map_data.is_some_and(|m| is_cheat_segment_on_map(m, prev_pt, next_pt)) {
+                has_cheat_edge = true;
+                break;
+            }
+            prev_pt = next_pt;
+            stretch_end_idx += 1;
+        }
+
+        let move_count = stretch_end_idx - stretch_start_idx;
+        if move_count >= 2
+            && let Some(map_data) = map_data
+        {
+            let target_pt = Point2::new(path[stretch_end_idx - 1].x, path[stretch_end_idx - 1].y);
+            let mut old_len = 0.0_f32;
+            let mut p = cur_point;
+            for node in &path[stretch_start_idx..stretch_end_idx] {
+                let q = Point2::new(node.x, node.y);
+                old_len += dist_points_f32(p, q);
+                p = q;
+            }
+
+            if let Some(waypoints) = find_corridor_path(state, map_data, cur_point, target_pt) {
+                let new_len = polyline_length(cur_point, &waypoints);
+                let new_nodes = waypoints_to_move_nodes(&cur_map, cur_point, &waypoints);
+                if new_len + 1e-4 < old_len
+                    || (new_len <= old_len + 1e-4 && new_nodes.len() < move_count)
+                {
+                    result.extend(new_nodes);
+                    cur_point = target_pt;
+                    i = stretch_end_idx;
+                    if has_cheat_edge {
+                        let cheat_node = path[i].clone();
+                        cur_point = Point2::new(cheat_node.x, cheat_node.y);
+                        result.push(cheat_node);
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        for node in &path[stretch_start_idx..stretch_end_idx] {
+            cur_point = Point2::new(node.x, node.y);
+            result.push(node.clone());
+        }
+        i = stretch_end_idx;
+
+        if has_cheat_edge && i < path.len() {
+            let cheat_node = path[i].clone();
+            cur_point = Point2::new(cheat_node.x, cheat_node.y);
+            result.push(cheat_node);
+            i += 1;
+        }
+    }
+
+    result
 }
 
 pub(super) fn build_path(

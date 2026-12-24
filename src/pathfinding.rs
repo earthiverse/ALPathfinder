@@ -1,3 +1,4 @@
+mod funnel;
 mod heuristic;
 mod search;
 mod simplify;
@@ -10,9 +11,12 @@ use crate::state::{DEFAULT_SPEED, MapPoint, NodeId, PathfinderState, PortalKind,
 use crate::walkability::{can_walk_on_map, walkable_vertices_at_point};
 use crate::{PathMethod, PathNode, PathOptions};
 
+use self::funnel::find_corridor_path;
+pub(crate) use self::funnel::{NavmeshScratch, find_corridor_within_path, polyline_length};
 use self::heuristic::{QueryHeuristic, SearchRules};
 pub(crate) use self::search::AstarScratch;
 use self::search::{SearchStart, astar_multi};
+pub(crate) use self::simplify::waypoints_to_move_nodes;
 use self::simplify::{TravelCostRules, build_path, path_travel_cost, simplify_path};
 
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +24,12 @@ pub(crate) struct TerminalGoal {
     pub(crate) node: NodeId,
     pub(crate) cost: f32,
     pub(crate) point: Point2<f32>,
+}
+
+pub(crate) struct DirectCandidate {
+    pub(crate) cost: f32,
+    pub(crate) path: Vec<PathNode>,
+    pub(crate) is_corridor_optimum: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -298,19 +308,17 @@ impl PathfinderState {
         radius: f32,
         opts: &ResolvedPathOptions<'_>,
         terminal_goals: &[TerminalGoal],
-        direct_best: Option<(f32, Point2<f32>)>,
+        direct_candidate: Option<DirectCandidate>,
         refine: F,
     ) -> Option<Vec<PathNode>>
     where
         F: FnOnce(Vec<PathNode>) -> Vec<PathNode>,
     {
-        let mut best_candidate: Option<(f32, Vec<PathNode>)> = direct_best.map(|(cost, pt)| {
-            let direct_target = MapPoint {
-                map: endpoints.to.map,
-                point: pt,
-            };
-            (cost, vec![move_node(direct_target)])
-        });
+        let is_corridor_optimum = direct_candidate
+            .as_ref()
+            .is_some_and(|c| c.is_corridor_optimum);
+        let mut best_candidate: Option<(f32, Vec<PathNode>)> =
+            direct_candidate.map(|c| (c.cost, c.path));
 
         if terminal_goals.is_empty() {
             return best_candidate.map(|(_, path)| path);
@@ -337,6 +345,20 @@ impl PathfinderState {
         let heuristic =
             QueryHeuristic::build(self, endpoints, radius, &search_rules, &avoided_map_vec);
         if !heuristic.is_start_reachable(endpoints) {
+            return best_candidate.map(|(_, path)| path);
+        }
+
+        if is_corridor_optimum
+            && !endpoints.must_reenter_target_map
+            && endpoints.start_map_id == endpoints.end_map_id
+            && self
+                .map_by_id(endpoints.start_map_id)
+                .is_some_and(|m| m.cheat_segments.is_empty())
+            && let Some((best_cost, _)) = best_candidate.as_ref()
+            && *best_cost
+                <= heuristic.estimate_non_direct(endpoints.start_map_id, endpoints.from.point)
+        {
+            // No town warp, portal, or cheat path can beat the navmesh corridor walk
             return best_candidate.map(|(_, path)| path);
         }
 
@@ -369,7 +391,7 @@ impl PathfinderState {
                 point: search.goal_point,
             };
             let built = build_path(self, &search.steps, goal, search.has_initial_town_warp);
-            let simplified = simplify_path(self, &built, endpoints.from);
+            let simplified = simplify_path(self, &built, endpoints.from, is_corridor_optimum);
             let candidate_path = refine(simplified);
             let candidate_cost =
                 path_travel_cost(self, &candidate_path, endpoints.from, cost_rules);
@@ -424,17 +446,38 @@ impl PathfinderState {
             return self.get_path_within(endpoints, radius, &resolved);
         }
 
-        let mut direct_best: Option<(f32, Point2<f32>)> = None;
-        if !must_reenter_target_map
-            && start_map_id == end_map_id
-            && self.can_walk_path(from.map, from.point.x, from.point.y, to.point.x, to.point.y)
-        {
-            let direct_cost = dist_points_f32(from.point, to.point) / resolved.base_speed;
-            if resolved.is_town_avoided || direct_cost < TOWN_WARP_COST {
-                // Direct walk is unobstructed and faster than any town warp
-                return Some(vec![move_node(to)]);
+        let mut direct_candidate: Option<DirectCandidate> = None;
+        if !must_reenter_target_map && start_map_id == end_map_id {
+            if self.can_walk_path(from.map, from.point.x, from.point.y, to.point.x, to.point.y) {
+                let direct_cost = dist_points_f32(from.point, to.point) / resolved.base_speed;
+                if resolved.is_town_avoided || direct_cost < TOWN_WARP_COST {
+                    // Direct walk is unobstructed and faster than any town warp
+                    return Some(vec![move_node(to)]);
+                }
+                direct_candidate = Some(DirectCandidate {
+                    cost: direct_cost,
+                    path: vec![move_node(to)],
+                    is_corridor_optimum: true,
+                });
+            } else if let Some(map_data) = self.map_by_id(start_map_id)
+                && let Some(waypoints) = find_corridor_path(self, map_data, from.point, to.point)
+            {
+                let corridor_cost = polyline_length(from.point, &waypoints) / resolved.base_speed;
+                let nodes = waypoints_to_move_nodes(to.map, from.point, &waypoints);
+                if map_data.cheat_segments.is_empty()
+                    && map_data.exits.is_empty()
+                    && (resolved.is_town_avoided
+                        || map_data.town_spawn.is_none()
+                        || corridor_cost <= TOWN_WARP_COST)
+                {
+                    return Some(nodes);
+                }
+                direct_candidate = Some(DirectCandidate {
+                    cost: corridor_cost,
+                    path: nodes,
+                    is_corridor_optimum: true,
+                });
             }
-            direct_best = Some((direct_cost, to.point));
         }
 
         let end_anchors = self.find_walkable_anchors(to);
@@ -452,7 +495,7 @@ impl PathfinderState {
             0.0,
             &resolved,
             &terminal_goals,
-            direct_best,
+            direct_candidate,
             std::convert::identity,
         )
     }
