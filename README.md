@@ -40,11 +40,13 @@ You can also add, reload, or remove individual maps dynamically (such as tempora
 const wasLoaded = ALPathfinder.prepareMap(parent.G, "zone_cave_1");
 ALPathfinder.removeMap("zone_cave_1");
 ALPathfinder.addCheatPath("main", 0, 0, 100, 0);
+ALPathfinder.removeCheatPath("main", 0, 0, 100, 0);
 ALPathfinder.clear();
 ```
 
 - `prepareMap(g, map)` returns `true` when the map is loaded and `false` when it is missing from `G` or has invalid geometry or spawns.
 - `addCheatPath(map, x_from, y_from, x_to, y_to)` adds a two-way walk shortcut between two points on `map` (can be called before or after `prepare` / `prepareMap`).
+- `removeCheatPath(map, x_from, y_from, x_to, y_to)` removes a previously added shortcut in either endpoint order and returns `true` if one was removed.
 - `clear()` removes all loaded maps and registered cheat paths.
 
 4. Use the pathfinder

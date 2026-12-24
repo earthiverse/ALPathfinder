@@ -1,5 +1,6 @@
 use clipper2_rust::{ClipType, Clipper64, FillRule, PathType, Paths64, Point};
 use petgraph::stable_graph::{NodeIndex, StableGraph};
+use petgraph::visit::EdgeRef;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::handles::{FixedDirectedEdgeHandle, FixedVertexHandle};
 use spade::{
@@ -135,15 +136,8 @@ fn reset_reachability(triangulation: &mut Cdt) {
 
 impl PathfinderState {
     pub(crate) fn add_cheat_path(&mut self, map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
-        if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+        let Some(cp) = CheatPath::normalized(map, x1, y1, x2, y2) else {
             return;
-        }
-        let cp = CheatPath {
-            map: map.to_string(),
-            x1,
-            y1,
-            x2,
-            y2,
         };
         if self.cheat_paths.contains(&cp) {
             return;
@@ -153,6 +147,28 @@ impl PathfinderState {
         if let Some(&map_id) = self.map_indices.get(map) {
             self.wire_cheat_path_on_loaded_map(map_id, &cp);
         }
+    }
+
+    pub(crate) fn remove_cheat_path(
+        &mut self,
+        map: &str,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+    ) -> bool {
+        let Some(cp) = CheatPath::normalized(map, x1, y1, x2, y2) else {
+            return false;
+        };
+        let Some(pos) = self.cheat_paths.iter().position(|existing| existing == &cp) else {
+            return false;
+        };
+        self.cheat_paths.remove(pos);
+
+        if let Some(&map_id) = self.map_indices.get(map) {
+            self.unwire_cheat_path_on_loaded_map(map_id, &cp);
+        }
+        true
     }
 
     pub(crate) fn prepare_selected_maps<'a, I>(
@@ -692,6 +708,71 @@ impl PathfinderState {
 
         self.graph.add_edge(node_a, node_b, Edge::Walk(dist));
         self.graph.add_edge(node_b, node_a, Edge::Walk(dist));
+    }
+
+    fn unwire_cheat_path_on_loaded_map(&mut self, map_id: usize, cp: &CheatPath) {
+        let p1 = Point2::new(cp.x1, cp.y1);
+        let p2 = Point2::new(cp.x2, cp.y2);
+        let key1 = point_key(p1);
+        let key2 = point_key(p2);
+
+        let mut node_a = None;
+        let mut node_b = None;
+        let remaining_keys: FxHashSet<[u32; 2]> = {
+            let Some(Some(map_data)) = self.maps.get_mut(map_id) else {
+                return;
+            };
+            let prev_len = map_data.cheat_segments.len();
+            map_data.cheat_segments.retain(|&[a, b]| {
+                !((point_key(a) == key1 && point_key(b) == key2)
+                    || (point_key(a) == key2 && point_key(b) == key1))
+            });
+            if map_data.cheat_segments.len() == prev_len {
+                return; // Shortcut was never wired on this map (for example, an unwalkable endpoint)
+            }
+
+            let mut keys = FxHashSet::default();
+            for &[a, b] in &map_data.cheat_segments {
+                keys.insert(point_key(a));
+                keys.insert(point_key(b));
+            }
+            for &idx in &map_data.nodes {
+                let k = point_key(self.graph[idx].point);
+                if k == key1 {
+                    node_a = Some(idx);
+                }
+                if k == key2 {
+                    node_b = Some(idx);
+                }
+            }
+            keys
+        };
+
+        if let (Some(a), Some(b)) = (node_a, node_b) {
+            // Remove only one walk edge per direction so any underlying mesh edge stays intact
+            if let Some(edge_id) = self
+                .graph
+                .edges_connecting(a, b)
+                .find(|e| matches!(e.weight(), Edge::Walk(_)))
+                .map(|e| e.id())
+            {
+                self.graph.remove_edge(edge_id);
+            }
+            if let Some(edge_id) = self
+                .graph
+                .edges_connecting(b, a)
+                .find(|e| matches!(e.weight(), Edge::Walk(_)))
+                .map(|e| e.id())
+            {
+                self.graph.remove_edge(edge_id);
+            }
+        }
+
+        if let Some(Some(map_data)) = self.maps.get_mut(map_id) {
+            map_data
+                .cheat_nodes
+                .retain(|&idx| remaining_keys.contains(&point_key(self.graph[idx].point)));
+        }
     }
 
     fn ensure_connected_point_on_map(&mut self, map_id: usize, point: Point2<f32>) -> NodeIndex {

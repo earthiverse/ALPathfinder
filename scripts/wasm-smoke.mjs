@@ -581,6 +581,8 @@ test("addCheatPath bridges blocked wall", () => {
   );
 
   ALPathfinder.addCheatPath("main", 0, 0, 120, 0);
+  // Adding the reverse direction deduplicates to the same two-way shortcut
+  ALPathfinder.addCheatPath("main", 120, 0, 0, 0);
 
   assert.equal(ALPathfinder.canWalkPath("main", 0, 0, 120, 0), true);
   assert.equal(ALPathfinder.canWalkPath("main", 0.5, 0, 120.5, 0), false);
@@ -595,6 +597,14 @@ test("addCheatPath bridges blocked wall", () => {
     y: 0,
     method: "move",
   });
+
+  assert.equal(ALPathfinder.removeCheatPath("main", 120, 0, 0, 0), true);
+  assert.equal(ALPathfinder.removeCheatPath("main", 0, 0, 120, 0), false);
+  assert.equal(ALPathfinder.canWalkPath("main", 0, 0, 120, 0), false);
+  assert.equal(
+    ALPathfinder.getPath("main", 0, 0, "main", 120, 0, { avoidTown: true }),
+    null,
+  );
 });
 
 test("clear resets loaded map state", () => {

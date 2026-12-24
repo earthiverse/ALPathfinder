@@ -45,6 +45,14 @@ export function addCheatPath(
   y_to: number,
 ): void;
 
+export function removeCheatPath(
+  map: MapKey,
+  x_from: number,
+  y_from: number,
+  x_to: number,
+  y_to: number,
+): boolean;
+
 export function canWalkPath(
   map: MapKey,
   x_from: number,
@@ -115,6 +123,13 @@ export class Pathfinder {
     x_to: number,
     y_to: number,
   ): void;
+  removeCheatPath(
+    map: MapKey,
+    x_from: number,
+    y_from: number,
+    x_to: number,
+    y_to: number,
+  ): boolean;
   canWalkPath(
     map: MapKey,
     x_from: number,
@@ -253,6 +268,11 @@ impl Pathfinder {
     #[wasm_bindgen(js_name = addCheatPath)]
     pub fn add_cheat_path(&mut self, map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
         self.0.add_cheat_path(map, x1, y1, x2, y2);
+    }
+
+    #[wasm_bindgen(js_name = removeCheatPath)]
+    pub fn remove_cheat_path(&mut self, map: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
+        self.0.remove_cheat_path(map, x1, y1, x2, y2)
     }
 
     #[wasm_bindgen(js_name = prepare)]
@@ -420,6 +440,11 @@ impl Pathfinder {
 #[wasm_bindgen(js_name = addCheatPath, skip_typescript)]
 pub fn add_cheat_path(map: &str, x1: f32, y1: f32, x2: f32, y2: f32) {
     write_default_pathfinder().add_cheat_path(map, x1, y1, x2, y2);
+}
+
+#[wasm_bindgen(js_name = removeCheatPath, skip_typescript)]
+pub fn remove_cheat_path(map: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
+    write_default_pathfinder().remove_cheat_path(map, x1, y1, x2, y2)
 }
 
 #[wasm_bindgen(skip_typescript)]

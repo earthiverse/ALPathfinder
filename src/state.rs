@@ -91,6 +91,34 @@ pub(crate) struct CheatPath {
     pub(crate) y2: f32,
 }
 
+impl CheatPath {
+    pub(crate) fn normalized(map: &str, x1: f32, y1: f32, x2: f32, y2: f32) -> Option<Self> {
+        if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+            return None;
+        }
+        let p1 = Point2::new(x1 + 0.0, y1 + 0.0);
+        let p2 = Point2::new(x2 + 0.0, y2 + 0.0);
+        // Canonicalize endpoint order so reversed arguments match the same two-way shortcut
+        let (a, b) = if p1
+            .x
+            .total_cmp(&p2.x)
+            .then_with(|| p1.y.total_cmp(&p2.y))
+            .is_le()
+        {
+            (p1, p2)
+        } else {
+            (p2, p1)
+        };
+        Some(Self {
+            map: map.to_string(),
+            x1: a.x,
+            y1: a.y,
+            x2: b.x,
+            y2: b.y,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ExitReach {
     Anywhere,
