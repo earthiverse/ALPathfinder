@@ -1,8 +1,7 @@
 use petgraph::stable_graph::{EdgeIndex, NodeIndex, StableGraph};
 use petgraph::visit::{EdgeRef, NodeIndexable};
 use rustc_hash::FxHashSet;
-use spade::handles::FixedVertexHandle;
-use spade::{FloatTriangulation, Point2, PositionInTriangulation, Triangulation};
+use spade::{FloatTriangulation, Point2, Triangulation};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -13,7 +12,7 @@ use crate::state::{
     BANK_PENALTY, DEFAULT_SPEED, DOOR_COST, ENTER_COST, Edge, ExitReach, KeyGate, LEAVE_COST,
     MapData, MapPoint, Node, PathfinderState, TOWN_WARP_COST, TRANSPORT_COST,
 };
-use crate::walkability::{can_walk_on_map, is_walkable_face_handle, is_walkable_vertex_handle};
+use crate::walkability::{can_walk_on_map, walkable_vertices_at_point};
 use crate::{PathMethod, PathNode, PathOptions};
 
 const NO_PARENT: u32 = u32::MAX;
@@ -731,39 +730,7 @@ impl PathfinderState {
         let grid = &map_data.grid;
         let query_point = query.point;
 
-        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(query_point) {
-            PositionInTriangulation::OnVertex(v) => {
-                if !is_walkable_vertex_handle(grid, v) {
-                    return None;
-                }
-                [Some(v), None, None]
-            }
-            PositionInTriangulation::OnEdge(edge) => {
-                if !grid
-                    .undirected_edge(edge.as_undirected())
-                    .data()
-                    .data()
-                    .reachable
-                {
-                    return None;
-                }
-                let e = grid.directed_edge(edge);
-                [Some(e.from().fix()), Some(e.to().fix()), None]
-            }
-            PositionInTriangulation::OnFace(face) => {
-                if !is_walkable_face_handle(grid, face) {
-                    return None;
-                }
-                let verts = grid.face(face).vertices();
-                [
-                    Some(verts[0].fix()),
-                    Some(verts[1].fix()),
-                    Some(verts[2].fix()),
-                ]
-            }
-            PositionInTriangulation::OutsideOfConvexHull(_)
-            | PositionInTriangulation::NoTriangulation => return None,
-        };
+        let local_vertices = walkable_vertices_at_point(grid, query_point)?;
 
         let try_candidate =
             |best: &mut Option<(NodeIndex, f32)>, node_index: NodeIndex, pos: Point2<f32>| {
@@ -827,38 +794,8 @@ impl PathfinderState {
         let grid = &map_data.grid;
         let query_point = query.point;
 
-        let local_vertices: [Option<FixedVertexHandle>; 3] = match grid.locate(query_point) {
-            PositionInTriangulation::OnVertex(v) => {
-                if !is_walkable_vertex_handle(grid, v) {
-                    return Vec::new();
-                }
-                [Some(v), None, None]
-            }
-            PositionInTriangulation::OnEdge(edge) => {
-                if !grid
-                    .undirected_edge(edge.as_undirected())
-                    .data()
-                    .data()
-                    .reachable
-                {
-                    return Vec::new();
-                }
-                let e = grid.directed_edge(edge);
-                [Some(e.from().fix()), Some(e.to().fix()), None]
-            }
-            PositionInTriangulation::OnFace(face) => {
-                if !is_walkable_face_handle(grid, face) {
-                    return Vec::new();
-                }
-                let verts = grid.face(face).vertices();
-                [
-                    Some(verts[0].fix()),
-                    Some(verts[1].fix()),
-                    Some(verts[2].fix()),
-                ]
-            }
-            PositionInTriangulation::OutsideOfConvexHull(_)
-            | PositionInTriangulation::NoTriangulation => return Vec::new(),
+        let Some(local_vertices) = walkable_vertices_at_point(grid, query_point) else {
+            return Vec::new();
         };
 
         let mut anchors: Vec<(NodeIndex, f32)> = Vec::with_capacity(4);

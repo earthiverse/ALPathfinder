@@ -1,6 +1,6 @@
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use spade::handles::{FixedFaceHandle, InnerTag};
-use spade::{Point2, PositionInTriangulation, Triangulation};
+use spade::{Point2, Triangulation};
 use std::collections::{HashSet, VecDeque};
 
 use crate::geometry::{
@@ -10,7 +10,10 @@ use crate::geometry::{
 };
 use crate::pathfinding::{ResolvedEndpoints, ResolvedPathOptions, TerminalGoal, move_node};
 use crate::state::{Cdt, MapPoint, PathfinderState, TOWN_WARP_COST};
-use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
+use crate::walkability::{
+    can_walk_segment_on_grid, for_each_seed_face_at_point, is_walkable_face_handle,
+    is_walkable_grid,
+};
 use crate::{PathMethod, PathNode};
 
 fn is_valid_within_point(grid: &Cdt, q: Point2<f32>, target: (f64, f64), radius: f64) -> bool {
@@ -112,44 +115,13 @@ fn collect_walkable_faces_in_disk(
     let mut queue: VecDeque<FixedFaceHandle<InnerTag>> = VecDeque::new();
     let mut visited: FxHashSet<FixedFaceHandle<InnerTag>> = HashSet::with_hasher(FxBuildHasher);
 
-    let mut push_face = |face: Option<FixedFaceHandle<InnerTag>>| {
-        if let Some(f) = face
-            && visited.insert(f)
-        {
-            queue.push_back(f);
+    let has_triangulation = for_each_seed_face_at_point(grid, target, r_pad_sq, |face, _| {
+        if visited.insert(face) {
+            queue.push_back(face);
         }
-    };
-
-    match grid.locate(target) {
-        PositionInTriangulation::OnFace(face) => push_face(Some(face)),
-        PositionInTriangulation::OnEdge(edge) => {
-            let e = grid.directed_edge(edge);
-            push_face(e.face().as_inner().map(|f| f.fix()));
-            push_face(e.rev().face().as_inner().map(|f| f.fix()));
-        }
-        PositionInTriangulation::OnVertex(vertex) => {
-            for out in grid.vertex(vertex).out_edges() {
-                push_face(out.face().as_inner().map(|f| f.fix()));
-            }
-        }
-        PositionInTriangulation::OutsideOfConvexHull(_) => {
-            for edge in grid.convex_hull() {
-                if dist_sq_point_to_segment_f64(
-                    target_t,
-                    point_to_f64(edge.from().position()),
-                    point_to_f64(edge.to().position()),
-                ) <= r_pad_sq
-                {
-                    push_face(
-                        edge.face()
-                            .as_inner()
-                            .or_else(|| edge.rev().face().as_inner())
-                            .map(|f| f.fix()),
-                    );
-                }
-            }
-        }
-        PositionInTriangulation::NoTriangulation => return Vec::new(),
+    });
+    if !has_triangulation {
+        return Vec::new();
     }
 
     let mut walkable = Vec::new();

@@ -36,6 +36,94 @@ pub(crate) fn is_walkable_vertex_handle(grid: &Cdt, vertex: FixedVertexHandle) -
         .any(|e| e.as_undirected().data().data().reachable)
 }
 
+pub(crate) fn walkable_vertices_at_point(
+    grid: &Cdt,
+    point: Point2<f32>,
+) -> Option<[Option<FixedVertexHandle>; 3]> {
+    match grid.locate(point) {
+        PositionInTriangulation::OnVertex(v) => {
+            if !is_walkable_vertex_handle(grid, v) {
+                return None;
+            }
+            Some([Some(v), None, None])
+        }
+        PositionInTriangulation::OnEdge(edge) => {
+            if !grid
+                .undirected_edge(edge.as_undirected())
+                .data()
+                .data()
+                .reachable
+            {
+                return None;
+            }
+            let e = grid.directed_edge(edge);
+            Some([Some(e.from().fix()), Some(e.to().fix()), None])
+        }
+        PositionInTriangulation::OnFace(face) => {
+            if !is_walkable_face_handle(grid, face) {
+                return None;
+            }
+            let verts = grid.face(face).vertices();
+            Some([
+                Some(verts[0].fix()),
+                Some(verts[1].fix()),
+                Some(verts[2].fix()),
+            ])
+        }
+        PositionInTriangulation::OutsideOfConvexHull(_)
+        | PositionInTriangulation::NoTriangulation => None,
+    }
+}
+
+pub(crate) fn for_each_seed_face_at_point(
+    grid: &Cdt,
+    point: Point2<f32>,
+    max_dist_sq: f64,
+    mut visit: impl FnMut(FixedFaceHandle<InnerTag>, f64),
+) -> bool {
+    let query = point_to_f64(point);
+    match grid.locate(point) {
+        PositionInTriangulation::OnFace(face) => {
+            visit(face, 0.0);
+        }
+        PositionInTriangulation::OnEdge(edge) => {
+            let e = grid.directed_edge(edge);
+            if let Some(f) = e.face().as_inner() {
+                visit(f.fix(), 0.0);
+            }
+            if let Some(f) = e.rev().face().as_inner() {
+                visit(f.fix(), 0.0);
+            }
+        }
+        PositionInTriangulation::OnVertex(vertex) => {
+            for out in grid.vertex(vertex).out_edges() {
+                if let Some(f) = out.face().as_inner() {
+                    visit(f.fix(), 0.0);
+                }
+            }
+        }
+        PositionInTriangulation::OutsideOfConvexHull(_) => {
+            for edge in grid.convex_hull() {
+                let d2 = dist_sq_point_to_segment_f64(
+                    query,
+                    point_to_f64(edge.from().position()),
+                    point_to_f64(edge.to().position()),
+                );
+                if d2 <= max_dist_sq
+                    && let Some(inner_face) = edge
+                        .face()
+                        .as_inner()
+                        .or_else(|| edge.rev().face().as_inner())
+                {
+                    visit(inner_face.fix(), d2);
+                }
+            }
+        }
+        PositionInTriangulation::NoTriangulation => return false,
+    }
+    true
+}
+
 #[inline]
 pub(crate) fn is_walkable_grid(grid: &Cdt, x: f32, y: f32) -> bool {
     if !x.is_finite() || !y.is_finite() {
@@ -395,52 +483,12 @@ fn find_closest_walkable_on_grid(
     let mut best_entry: FxHashMap<FixedFaceHandle<InnerTag>, f64> =
         HashMap::with_hasher(FxBuildHasher);
 
-    match grid.locate(Point2::new(x, y)) {
-        PositionInTriangulation::OnFace(face) => {
-            push_face_candidate(&mut heap, &mut best_entry, Some(face), 0.0, max_dist_sq);
-        }
-        PositionInTriangulation::OnEdge(edge) => {
-            let e = grid.directed_edge(edge);
-            push_face_candidate(
-                &mut heap,
-                &mut best_entry,
-                e.face().as_inner().map(|f| f.fix()),
-                0.0,
-                max_dist_sq,
-            );
-            push_face_candidate(
-                &mut heap,
-                &mut best_entry,
-                e.rev().face().as_inner().map(|f| f.fix()),
-                0.0,
-                max_dist_sq,
-            );
-        }
-        PositionInTriangulation::OnVertex(vertex) => {
-            for out in grid.vertex(vertex).out_edges() {
-                push_face_candidate(
-                    &mut heap,
-                    &mut best_entry,
-                    out.face().as_inner().map(|f| f.fix()),
-                    0.0,
-                    max_dist_sq,
-                );
-            }
-        }
-        PositionInTriangulation::OutsideOfConvexHull(_) => {
-            for edge in grid.convex_hull() {
-                let a = edge.from().position();
-                let b = edge.to().position();
-                let d2 = dist_sq_point_to_segment_f64(query, point_to_f64(a), point_to_f64(b));
-                let inner_face = edge
-                    .face()
-                    .as_inner()
-                    .or_else(|| edge.rev().face().as_inner())
-                    .map(|f| f.fix());
-                push_face_candidate(&mut heap, &mut best_entry, inner_face, d2, max_dist_sq);
-            }
-        }
-        PositionInTriangulation::NoTriangulation => return None,
+    let has_triangulation =
+        for_each_seed_face_at_point(grid, Point2::new(x, y), max_dist_sq, |face, d2| {
+            push_face_candidate(&mut heap, &mut best_entry, Some(face), d2, max_dist_sq);
+        });
+    if !has_triangulation {
+        return None;
     }
 
     // Expand outward in increasing lower-bound distance order until no closer face can exist.
