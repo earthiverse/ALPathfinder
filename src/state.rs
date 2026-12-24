@@ -1,5 +1,5 @@
 use petgraph::stable_graph::{NodeIndex, StableGraph};
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::{ConstrainedDelaunayTriangulation, HasPosition, HierarchyHintGenerator, Point2};
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -120,11 +120,36 @@ impl ExitReach {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum KeyGate {
+    Unlocked,
+    Required(Option<String>),
+}
+
+impl KeyGate {
+    pub(crate) fn from_edge(edge: &Edge) -> Self {
+        match edge {
+            Edge::Enter(data) => Self::Required(data.1.clone()),
+            _ => Self::Unlocked,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_allowed(&self, allowed_keys: Option<&FxHashSet<&str>>) -> bool {
+        match (self, allowed_keys) {
+            (Self::Unlocked, _) | (Self::Required(_), None) => true,
+            (Self::Required(Some(key)), Some(keys)) => keys.contains(key.as_str()),
+            (Self::Required(None), Some(_)) => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct MapExit {
     pub(crate) reach: ExitReach,
     pub(crate) target_map_id: usize,
     pub(crate) cost: f32,
     pub(crate) has_bank_penalty: bool,
+    pub(crate) key_gate: KeyGate,
 }
 
 #[derive(Clone, Debug)]

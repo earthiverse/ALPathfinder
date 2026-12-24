@@ -11,7 +11,7 @@ use std::mem;
 
 use crate::g::{GData, GGeometry, GMap};
 use crate::state::{
-    Cdt, CdtVertex, CheatPath, Edge, ExitReach, MapData, MapExit, Node, OutgoingLink,
+    Cdt, CdtVertex, CheatPath, Edge, ExitReach, KeyGate, MapData, MapExit, Node, OutgoingLink,
     PathfinderState, point_key,
 };
 use crate::walkability::is_walkable_grid;
@@ -694,6 +694,7 @@ impl PathfinderState {
                 target_map_id,
                 cost: link.exit_cost,
                 has_bank_penalty,
+                key_gate: KeyGate::from_edge(&link.edge),
             });
         }
 
@@ -742,6 +743,7 @@ impl PathfinderState {
                     target_map_id,
                     cost: link.exit_cost,
                     has_bank_penalty,
+                    key_gate: KeyGate::from_edge(&link.edge),
                 });
                 self.topology_dirty = true;
             }

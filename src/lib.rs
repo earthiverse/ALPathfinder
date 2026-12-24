@@ -108,6 +108,8 @@ pub struct PathOptions {
     pub avoid_town: Option<bool>,
     #[serde(default, rename = "getWithin")]
     pub get_within: Option<f32>,
+    #[serde(default)]
+    pub keys: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

@@ -1,4 +1,5 @@
-use alpathfinder::g::{GDoor, GMap};
+use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
+use alpathfinder::{PathNode, PathOptions, Pathfinder};
 
 #[test]
 fn test_door_deserialization() {
@@ -66,4 +67,390 @@ fn test_single_door_deserialize() {
     let invalid_json = r#"[10.0, 20.0]"#;
     let err = serde_json::from_str::<GDoor>(invalid_json);
     assert!(err.is_err());
+}
+
+fn build_key_door_world() -> GData {
+    let mut g = GData::default();
+
+    let cave = GMap {
+        spawns: vec![[0.0, 0.0], [40.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 40.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "crypt".to_string(),
+            spawn_to: 0,
+            spawn_from: 1,
+            requires_key: true,
+            key: Some("cryptkey".to_string()),
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("cave".to_string(), cave);
+    g.geometry.insert(
+        "cave".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[100, -50, 50]]),
+            ..Default::default()
+        },
+    );
+
+    let crypt = GMap {
+        spawns: vec![[0.0, 0.0], [30.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("crypt".to_string(), crypt);
+    g.geometry.insert(
+        "crypt".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[100, -50, 50]]),
+            ..Default::default()
+        },
+    );
+
+    g
+}
+
+#[test]
+fn test_omitted_keys_allows_locked_door() {
+    let g = build_key_door_world();
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let default_path = pf
+        .get_path_nodes("cave", 0.0, 0.0, "crypt", 30.0, 0.0, None)
+        .expect("Omitted options should allow locked doors");
+    let enter_step = default_path
+        .iter()
+        .find(|n| n.method == "enter")
+        .expect("Expected enter step into crypt");
+    assert_eq!(
+        enter_step,
+        &PathNode {
+            map: "crypt".to_string(),
+            x: 0.0,
+            y: 0.0,
+            method: "enter",
+            spawn: Some(0),
+            key: Some("cryptkey".to_string()),
+        }
+    );
+
+    let none_keys_opts = PathOptions {
+        speed: Some(60.0),
+        ..Default::default()
+    };
+    let none_keys_path =
+        pf.get_path_nodes("cave", 0.0, 0.0, "crypt", 30.0, 0.0, Some(&none_keys_opts));
+    assert!(none_keys_path.is_some());
+}
+
+#[test]
+fn test_missing_key_blocks_locked_door() {
+    let mut g = build_key_door_world();
+    // Add a second locked door with no key name to verify unnamed key gates are also blocked
+    g.maps.get_mut("cave").unwrap().doors.push(GDoor {
+        x: 40.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+        map_to: "unnamed_vault".to_string(),
+        spawn_to: 0,
+        spawn_from: 1,
+        requires_key: true,
+        key: None,
+    });
+    g.maps.insert(
+        "unnamed_vault".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+            ..Default::default()
+        },
+    );
+    g.geometry
+        .insert("unnamed_vault".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let empty_keys = PathOptions {
+        keys: Some(vec![]),
+        ..Default::default()
+    };
+    assert_eq!(
+        pf.get_path_nodes("cave", 0.0, 0.0, "crypt", 30.0, 0.0, Some(&empty_keys)),
+        None
+    );
+    assert_eq!(
+        pf.get_path_nodes(
+            "cave",
+            0.0,
+            0.0,
+            "unnamed_vault",
+            0.0,
+            0.0,
+            Some(&empty_keys)
+        ),
+        None
+    );
+
+    let wrong_key = PathOptions {
+        keys: Some(vec!["tombkey".to_string()]),
+        ..Default::default()
+    };
+    assert_eq!(
+        pf.get_path_nodes("cave", 0.0, 0.0, "crypt", 30.0, 0.0, Some(&wrong_key)),
+        None
+    );
+}
+
+#[test]
+fn test_matching_key_unlocks_locked_door() {
+    let g = build_key_door_world();
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let opts = PathOptions {
+        keys: Some(vec!["tombkey".to_string(), "cryptkey".to_string()]),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("cave", 0.0, 0.0, "crypt", 30.0, 0.0, Some(&opts))
+        .expect("Matching key should unlock crypt door");
+
+    assert_eq!(path.last().unwrap().map, "crypt");
+    assert_eq!(path.last().unwrap().x, 30.0);
+    assert!(
+        path.iter()
+            .any(|n| n.method == "enter" && n.key.as_deref() == Some("cryptkey"))
+    );
+}
+
+#[test]
+fn test_missing_key_reroutes_through_unlocked_detour() {
+    let mut g = GData::default();
+
+    // Start map offers a 20px key-locked shortcut to finish_map and a 1000px unlocked detour
+    let start_map = GMap {
+        spawns: vec![[0.0, 0.0], [20.0, 0.0]].into_boxed_slice(),
+        doors: vec![
+            GDoor {
+                x: 20.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "finish_map".to_string(),
+                spawn_to: 0,
+                spawn_from: 1,
+                requires_key: true,
+                key: Some("shortcut_key".to_string()),
+            },
+            GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "detour_map".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            },
+        ],
+        ..Default::default()
+    };
+    g.maps.insert("start_map".to_string(), start_map);
+    g.geometry
+        .insert("start_map".to_string(), GGeometry::default());
+
+    let detour_map = GMap {
+        spawns: vec![[0.0, 0.0], [1000.0, 0.0]].into_boxed_slice(),
+        doors: vec![GDoor {
+            x: 1000.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            map_to: "finish_map".to_string(),
+            spawn_to: 0,
+            spawn_from: 1,
+            requires_key: false,
+            key: None,
+        }],
+        ..Default::default()
+    };
+    g.maps.insert("detour_map".to_string(), detour_map);
+    g.geometry
+        .insert("detour_map".to_string(), GGeometry::default());
+
+    let finish_map = GMap {
+        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+        ..Default::default()
+    };
+    g.maps.insert("finish_map".to_string(), finish_map);
+    g.geometry
+        .insert("finish_map".to_string(), GGeometry::default());
+
+    // Load finish_map last via prepare_map to exercise incoming exit key_gate wiring as well
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "start_map").unwrap();
+    pf.prepare_map(&g, "detour_map").unwrap();
+    pf.prepare_map(&g, "finish_map").unwrap();
+
+    let with_key = PathOptions {
+        speed: Some(80.0),
+        keys: Some(vec!["shortcut_key".to_string()]),
+        ..Default::default()
+    };
+    let shortcut_path = pf
+        .get_path_nodes(
+            "start_map",
+            0.0,
+            0.0,
+            "finish_map",
+            0.0,
+            0.0,
+            Some(&with_key),
+        )
+        .expect("Expected direct shortcut when holding shortcut_key");
+    assert!(!shortcut_path.iter().any(|n| n.map == "detour_map"));
+    assert!(shortcut_path.iter().any(|n| n.method == "enter"));
+
+    let no_keys = PathOptions {
+        speed: Some(80.0),
+        keys: Some(vec![]),
+        ..Default::default()
+    };
+    let detour_path = pf
+        .get_path_nodes(
+            "start_map",
+            0.0,
+            0.0,
+            "finish_map",
+            0.0,
+            0.0,
+            Some(&no_keys),
+        )
+        .expect("Expected unlocked detour when missing shortcut_key");
+    assert!(detour_path.iter().any(|n| n.map == "detour_map"));
+    assert!(detour_path.iter().all(|n| n.method != "enter"));
+}
+
+#[test]
+fn test_nested_locked_doors_require_every_key() {
+    let mut g = GData::default();
+
+    g.maps.insert(
+        "cave".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+            doors: vec![GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "outer_crypt".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: true,
+                key: Some("outer_key".to_string()),
+            }],
+            ..Default::default()
+        },
+    );
+    g.geometry.insert("cave".to_string(), GGeometry::default());
+
+    g.maps.insert(
+        "outer_crypt".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0], [50.0, 0.0]].into_boxed_slice(),
+            doors: vec![GDoor {
+                x: 50.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "inner_crypt".to_string(),
+                spawn_to: 0,
+                spawn_from: 1,
+                requires_key: true,
+                key: Some("inner_key".to_string()),
+            }],
+            ..Default::default()
+        },
+    );
+    g.geometry
+        .insert("outer_crypt".to_string(), GGeometry::default());
+
+    g.maps.insert(
+        "inner_crypt".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+            ..Default::default()
+        },
+    );
+    g.geometry
+        .insert("inner_crypt".to_string(), GGeometry::default());
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let outer_only = PathOptions {
+        keys: Some(vec!["outer_key".to_string()]),
+        ..Default::default()
+    };
+    assert!(
+        pf.get_path_nodes(
+            "cave",
+            0.0,
+            0.0,
+            "outer_crypt",
+            50.0,
+            0.0,
+            Some(&outer_only)
+        )
+        .is_some()
+    );
+    assert_eq!(
+        pf.get_path_nodes("cave", 0.0, 0.0, "inner_crypt", 0.0, 0.0, Some(&outer_only)),
+        None
+    );
+
+    let both_keys = PathOptions {
+        keys: Some(vec!["outer_key".to_string(), "inner_key".to_string()]),
+        ..Default::default()
+    };
+    let full_path = pf
+        .get_path_nodes("cave", 0.0, 0.0, "inner_crypt", 0.0, 0.0, Some(&both_keys))
+        .expect("Holding both keys should reach inner_crypt");
+    let used_keys: Vec<&str> = full_path.iter().filter_map(|n| n.key.as_deref()).collect();
+    assert_eq!(used_keys, vec!["outer_key", "inner_key"]);
+}
+
+#[test]
+fn test_missing_key_blocks_get_within_across_locked_door() {
+    let g = build_key_door_world();
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let blocked_opts = PathOptions {
+        get_within: Some(15.0),
+        keys: Some(vec![]),
+        ..Default::default()
+    };
+    assert_eq!(
+        pf.get_path_nodes("cave", 0.0, 0.0, "crypt", 30.0, 0.0, Some(&blocked_opts)),
+        None
+    );
+
+    let allowed_opts = PathOptions {
+        get_within: Some(15.0),
+        keys: Some(vec!["cryptkey".to_string()]),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("cave", 0.0, 0.0, "crypt", 30.0, 0.0, Some(&allowed_opts))
+        .expect("Expected getWithin path into crypt when holding cryptkey");
+    let last = path.last().unwrap();
+    assert_eq!(last.map, "crypt");
+    assert!((last.x - 15.0).abs() < 1e-3);
 }

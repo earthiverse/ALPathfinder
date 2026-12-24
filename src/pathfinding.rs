@@ -119,7 +119,7 @@ thread_local! {
 }
 
 #[derive(Clone, Copy)]
-struct HeuristicTarget {
+struct HeuristicTarget<'a> {
     map_id: usize,
     point: Point2<f32>,
     radius: f32,
@@ -127,6 +127,7 @@ struct HeuristicTarget {
     is_bank_endpoint: bool,
     can_use_town: bool,
     no_town_map_id: Option<usize>,
+    allowed_keys: Option<&'a FxHashSet<&'a str>>,
 }
 
 pub(crate) struct ResolvedPathOptions<'a> {
@@ -134,6 +135,7 @@ pub(crate) struct ResolvedPathOptions<'a> {
     pub(crate) avoid_maps: &'a [String],
     pub(crate) is_town_avoided: bool,
     pub(crate) within_radius: Option<f32>,
+    pub(crate) allowed_keys: Option<FxHashSet<&'a str>>,
 }
 
 impl<'a> ResolvedPathOptions<'a> {
@@ -147,21 +149,38 @@ impl<'a> ResolvedPathOptions<'a> {
         let within_radius = options
             .and_then(|o| o.get_within)
             .filter(|&r| r.is_finite() && r > 0.0);
+        let allowed_keys = options
+            .and_then(|o| o.keys.as_deref())
+            .map(|keys| keys.iter().map(String::as_str).collect());
 
         Self {
             base_speed,
             avoid_maps,
             is_town_avoided,
             within_radius,
+            allowed_keys,
         }
     }
 }
 
 #[derive(Clone, Copy)]
-struct TravelCostRules {
+struct TravelCostRules<'a> {
     base_speed: f32,
     is_bank_endpoint: bool,
     is_town_avoided: bool,
+    allowed_keys: Option<&'a FxHashSet<&'a str>>,
+}
+
+#[inline]
+fn is_enter_key_allowed(
+    required_key: Option<&str>,
+    allowed_keys: Option<&FxHashSet<&str>>,
+) -> bool {
+    // Omitting options.keys allows all key doors for backwards compatibility
+    let Some(keys) = allowed_keys else {
+        return true;
+    };
+    required_key.is_some_and(|key| keys.contains(key))
 }
 
 #[inline]
@@ -465,7 +484,7 @@ impl PathfinderState {
     fn astar_multi(
         &self,
         starts: &[SearchStart],
-        heuristic_target: &HeuristicTarget,
+        heuristic_target: &HeuristicTarget<'_>,
         avoided_map_vec: &[bool],
         terminal_goals: &[TerminalGoal],
     ) -> Option<AstarResult> {
@@ -582,6 +601,11 @@ impl PathfinderState {
                     {
                         continue;
                     }
+                    if let Edge::Enter(data) = edge.weight()
+                        && !is_enter_key_allowed(data.1.as_deref(), heuristic_target.allowed_keys)
+                    {
+                        continue;
+                    }
                     let v = edge.target();
                     let v_map_id = graph[v].map_id;
                     if avoided_map_vec.get(v_map_id).copied().unwrap_or(false) {
@@ -646,7 +670,11 @@ impl PathfinderState {
             .collect()
     }
 
-    fn town_point_for_map(&self, map_id: usize, target: &HeuristicTarget) -> Option<Point2<f32>> {
+    fn town_point_for_map(
+        &self,
+        map_id: usize,
+        target: &HeuristicTarget<'_>,
+    ) -> Option<Point2<f32>> {
         if !target.can_use_town || target.no_town_map_id == Some(map_id) {
             return None;
         }
@@ -659,7 +687,7 @@ impl PathfinderState {
         map_id: usize,
         current_point: Point2<f32>,
         town_point: Option<Point2<f32>>,
-        target: &HeuristicTarget,
+        target: &HeuristicTarget<'_>,
     ) -> f32 {
         let Some(exits) = self.map_by_id(map_id).map(|m| m.exits.as_slice()) else {
             return f32::INFINITY;
@@ -667,7 +695,7 @@ impl PathfinderState {
 
         let mut min_portal = f32::INFINITY;
         for exit in exits {
-            if exit.target_map_id != map_id {
+            if exit.target_map_id != map_id || !exit.key_gate.is_allowed(target.allowed_keys) {
                 continue;
             }
             let mut walk_cost = exit.reach.min_walk_distance(current_point) / target.base_speed;
@@ -690,7 +718,7 @@ impl PathfinderState {
         &self,
         current_map_id: usize,
         current_point: Point2<f32>,
-        target: &HeuristicTarget,
+        target: &HeuristicTarget<'_>,
     ) -> Option<f32> {
         let map_count = self.maps.len();
         if current_map_id >= map_count || target.map_id >= map_count {
@@ -703,7 +731,7 @@ impl PathfinderState {
 
         let mut min_h = f32::INFINITY;
         for exit in exits {
-            if exit.target_map_id >= map_count {
+            if exit.target_map_id >= map_count || !exit.key_gate.is_allowed(target.allowed_keys) {
                 continue;
             }
             let rem = self.map_distances[exit.target_map_id * map_count + target.map_id];
@@ -740,7 +768,7 @@ impl PathfinderState {
         &self,
         current_map_id: usize,
         current_point: Point2<f32>,
-        target: &HeuristicTarget,
+        target: &HeuristicTarget<'_>,
     ) -> f32 {
         if current_map_id != target.map_id {
             return self
@@ -803,6 +831,7 @@ impl PathfinderState {
             base_speed: opts.base_speed,
             is_bank_endpoint,
             is_town_avoided: opts.is_town_avoided,
+            allowed_keys: opts.allowed_keys.as_ref(),
         };
         let avoided_map_vec = self.build_avoided_map_vec(opts.avoid_maps);
         let heuristic_target = HeuristicTarget {
@@ -813,6 +842,7 @@ impl PathfinderState {
             is_bank_endpoint,
             can_use_town: !opts.is_town_avoided,
             no_town_map_id: Some(endpoints.start_map_id),
+            allowed_keys: opts.allowed_keys.as_ref(),
         };
 
         // Run one multi-source search covering walk anchors, initial town warp, and map leave
@@ -918,7 +948,7 @@ fn path_travel_cost(
     state: &PathfinderState,
     path: &[PathNode],
     origin: MapPoint<'_>,
-    rules: TravelCostRules,
+    rules: TravelCostRules<'_>,
 ) -> f32 {
     let mut total = 0.0_f32;
     let mut cur_map = origin.map;
@@ -1062,7 +1092,7 @@ fn build_path(
     state: &PathfinderState,
     path: &[NodeIndex],
     destination: MapPoint<'_>,
-    rules: TravelCostRules,
+    rules: TravelCostRules<'_>,
     has_initial_town_warp: bool,
 ) -> Vec<PathNode> {
     let graph = &state.graph;
@@ -1081,6 +1111,12 @@ fn build_path(
             graph
                 .edges_connecting(path[i - 1], idx)
                 .filter(|e| !rules.is_town_avoided || !matches!(e.weight(), Edge::Town))
+                .filter(|e| match e.weight() {
+                    Edge::Enter(data) => {
+                        is_enter_key_allowed(data.1.as_deref(), rules.allowed_keys)
+                    }
+                    _ => true,
+                })
                 .min_by(|e1, e2| {
                     let c1 = get_edge_cost(
                         e1.weight(),
