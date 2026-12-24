@@ -70,6 +70,8 @@ export interface PathOptions {
   avoidTown?: boolean;
   /** Stop once within this distance of the target (even if the exact destination is unwalkable). */
   getWithin?: number;
+  /** Item keys available to unlock key-gated doors. Omit to allow all key doors. */
+  keys?: ItemKey[];
 }
 
 export function getPath(

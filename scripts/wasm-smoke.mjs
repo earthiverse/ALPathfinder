@@ -187,6 +187,7 @@ test("types match exported WASM functions", () => {
 
   assert.match(dts, /export function clear\(\): void;/);
   assert.match(dts, /export function prepareMap\(g: GData, map: MapKey\): boolean;/);
+  assert.match(dts, /keys\?:\s*ItemKey\[\];/);
   assert.doesNotMatch(dts, /"unknown"/);
 });
 
@@ -395,6 +396,64 @@ test("getPath rejects invalid options shape", () => {
   assert.throws(() => {
     ALPathfinder.getPath("main", 0, 0, "main", 30, 0, { avoidMaps: "cave" });
   });
+  assert.throws(() => {
+    ALPathfinder.getPath("main", 0, 0, "main", 30, 0, { keys: "cryptkey" });
+  });
+});
+
+test("getPath filters key-locked doors", () => {
+  const g = createFixtureG();
+  g.geometry.crypt = {
+    min_x: -50,
+    max_x: 50,
+    min_y: -50,
+    max_y: 50,
+    x_lines: [
+      [-50, -50, 50],
+      [50, -50, 50],
+    ],
+    y_lines: [
+      [-50, -50, 50],
+      [50, -50, 50],
+    ],
+  };
+  g.maps.crypt = {
+    name: "Crypt",
+    spawns: [[0, 0]],
+    doors: [],
+  };
+  g.maps.cave.doors = [[0, 0, 10, 10, "crypt", 0, 0, "key", "cryptkey"]];
+
+  ALPathfinder.prepare(g);
+
+  const defaultPath = ALPathfinder.getPath("cave", 0, 0, "crypt", 10, 10);
+  assert.notEqual(defaultPath, null);
+  assert.deepEqual(
+    defaultPath.find((step) => step.method === "enter"),
+    {
+      map: "crypt",
+      x: 0,
+      y: 0,
+      method: "enter",
+      spawn: 0,
+      key: "cryptkey",
+    },
+  );
+
+  assert.equal(
+    ALPathfinder.getPath("cave", 0, 0, "crypt", 10, 10, { keys: [] }),
+    null,
+  );
+  assert.equal(
+    ALPathfinder.getPath("cave", 0, 0, "crypt", 10, 10, { keys: ["tombkey"] }),
+    null,
+  );
+
+  const unlockedPath = ALPathfinder.getPath("cave", 0, 0, "crypt", 10, 10, {
+    keys: ["cryptkey"],
+  });
+  assert.notEqual(unlockedPath, null);
+  assert.equal(unlockedPath.at(-1)?.map, "crypt");
 });
 
 test("findClosestWalkable projects out of wall", () => {

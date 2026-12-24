@@ -66,6 +66,7 @@ const safePoint = ALPathfinder.getSafeWalkTo(character.map, character.x, charact
 - `avoidMaps`: Maps that the path may not enter, pass through, or end on.
 - `avoidTown`: Whether to avoid using town warps (defaults to `false`).
 - `getWithin`: Stop once within this distance of the target (even if the exact destination is unwalkable).
+- `keys`: Item keys your character holds for key-locked doors (omit to allow all key doors; pass `[]` when holding none).
 
 ```js
 const path = ALPathfinder.getPath(character.map, character.x, character.y, "spookytown", 0, 0, {
@@ -73,6 +74,7 @@ const path = ALPathfinder.getPath(character.map, character.x, character.y, "spoo
   avoidMaps: ["bank_b", "bank_u"],
   avoidTown: true,
   getWithin: 40,
+  keys: ["cryptkey"],
 });
 ```
 
