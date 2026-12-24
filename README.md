@@ -83,9 +83,20 @@ const path = ALPathfinder.getPath(character.map, character.x, character.y, "spoo
 });
 ```
 
+### Browser / ESM Usage
+
+In browsers and bundlers, import the ESM entry point (`alpathfinder/web`, or `alpathfinder` when the `browser` export condition is active) and initialize the WASM binary once before calling pathfinding functions:
+
+```js
+import init, * as ALPathfinder from "alpathfinder/web";
+
+await init();
+ALPathfinder.prepare(parent.G, ignoreMaps);
+```
+
 ### Isolated `Pathfinder` Instances
 
-The top-level functions share one default pathfinder instance. If you need separate loaded map sets or cheat paths inside the same Node.js process, construct independent `Pathfinder` instances (calling `.free()` if you discard temporary instances):
+The top-level functions share one default pathfinder instance. If you need separate loaded map sets or cheat paths inside the same process, construct independent `Pathfinder` instances (calling `.free()` if you discard temporary instances):
 
 ```js
 const customPathfinder = new ALPathfinder.Pathfinder();
@@ -99,10 +110,15 @@ const path = customPathfinder.getPath("main", 0, 0, "main", 100, 0, {
 
 ## Development
 
+Requires Rust 1.88+, `wasm-pack`, and Node.js 18+.
+
 ### Build
 
-1. Run `make build` (or run `wasm-pack build --target nodejs` and add `"typed-adventureland": ">=0.0.57"` under `peerDependencies` in `pkg/package.json`).
+Run `make build` (or `node scripts/build-pkg.mjs`) to clean `pkg/`, build both the Node.js CommonJS package and the browser ESM package under `pkg/web/`, and generate `pkg/package.json` with `exports`, `engines`, and `peerDependencies`.
 
 ### Test
 
-1. After building, install the package by referencing the `pkg` directory that was built `npm i ../path/to/alpathfinder/pkg`.
+1. Run Rust unit and integration tests: `cargo test`
+2. Run the Node and browser WASM smoke suite: `node scripts/wasm-smoke.mjs`
+3. Run the performance benchmark against cached `data.js`: `node scripts/bench.mjs`
+4. To test in a local consumer project, install from the built `pkg` directory: `npm i ../path/to/alpathfinder/pkg`
