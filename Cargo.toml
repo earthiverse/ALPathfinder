@@ -1,6 +1,6 @@
 [package]
 name = "alpathfinder"
-version = "0.5.1"
+version = "0.8.0"
 authors = ["Kent Rasmussen <hyprkookeez@gmail.com>"]
 description = "A Rust/WASM Pathfinder for Adventure.Land"
 repository = "https://github.com/earthiverse/ALPathfinder"
