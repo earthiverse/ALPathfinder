@@ -1,4 +1,3 @@
-use petgraph::graph::NodeIndex;
 use serde::{Deserialize, Serialize};
 use serde_wasm_bindgen::from_value;
 use wasm_bindgen::JsValue;
@@ -6,6 +5,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 pub mod g;
 pub use crate::g::*;
+pub use crate::state::NodeId;
 
 mod geometry;
 mod pathfinding;
@@ -312,7 +312,7 @@ impl Pathfinder {
         self.0.prepare_map(g, map_name)
     }
 
-    pub fn get_closest_node(&self, map_name: &str, x: f32, y: f32) -> Option<NodeIndex> {
+    pub fn get_closest_node(&self, map_name: &str, x: f32, y: f32) -> Option<NodeId> {
         self.0.find_closest_node(MapPoint::new(map_name, x, y))
     }
 
@@ -384,7 +384,7 @@ pub fn clear() {
     write_default_pathfinder().clear();
 }
 
-pub fn get_closest_node(map_name: &str, x: f32, y: f32) -> Option<NodeIndex> {
+pub fn get_closest_node(map_name: &str, x: f32, y: f32) -> Option<NodeId> {
     read_default_pathfinder().get_closest_node(map_name, x, y)
 }
 

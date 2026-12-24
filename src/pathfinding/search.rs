@@ -1,31 +1,46 @@
-use petgraph::stable_graph::{EdgeIndex, NodeIndex, StableGraph};
-use petgraph::visit::{EdgeRef, NodeIndexable};
 use rustc_hash::FxHashSet;
 use spade::Point2;
-use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use crate::pathfinding::TerminalGoal;
 use crate::pathfinding::heuristic::{QueryHeuristic, SearchRules};
 use crate::state::{
-    BANK_PENALTY, DOOR_COST, ENTER_COST, Edge, LEAVE_COST, MapData, Node, PathfinderState,
-    TOWN_WARP_COST, TRANSPORT_COST,
+    BANK_PENALTY, DOOR_COST, ENTER_COST, LEAVE_COST, NodeId, PathfinderState, PortalKind,
+    TOWN_WARP_COST, TRANSPORT_COST, WalkEdge,
 };
 
 const NO_PARENT: u32 = u32::MAX;
-const NO_EDGE: u32 = u32::MAX;
 const VIRTUAL_GOAL: u32 = u32::MAX;
+const INACTIVE_MAP: u32 = u32::MAX;
+
+const EDGE_NONE: u32 = u32::MAX;
+const EDGE_WALK: u32 = u32::MAX - 1;
+const EDGE_HUB: u32 = u32::MAX - 2;
+const EDGE_TOWN: u32 = u32::MAX - 3;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SearchStart {
-    pub(super) node: NodeIndex,
+    pub(super) node: NodeId,
     pub(super) cost: f32,
     pub(super) is_town_warp: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum StepEdge {
+    Start,
+    Walk,
+    Hub,
+    Town,
+    Portal {
+        from_map_id: usize,
+        hub_idx: u32,
+        portal_idx: u32,
+    },
+}
+
 pub(super) struct AstarResult {
-    pub(super) steps: Vec<(NodeIndex, Option<EdgeIndex>)>,
+    pub(super) steps: Vec<(NodeId, StepEdge)>,
     pub(super) goal_point: Point2<f32>,
     pub(super) has_initial_town_warp: bool,
 }
@@ -34,7 +49,8 @@ pub(super) struct AstarResult {
 struct QueueState {
     f_score: f32,
     g_score: f32,
-    node_raw: u32,
+    slot: u32,
+    map_id: u32,
 }
 
 impl PartialEq for QueueState {
@@ -51,7 +67,7 @@ impl Ord for QueueState {
             .f_score
             .total_cmp(&self.f_score)
             .then_with(|| other.g_score.total_cmp(&self.g_score))
-            .then_with(|| self.node_raw.cmp(&other.node_raw))
+            .then_with(|| self.slot.cmp(&other.slot))
     }
 }
 
@@ -62,7 +78,7 @@ impl PartialOrd for QueueState {
 }
 
 #[derive(Default)]
-struct AstarScratch {
+pub(crate) struct AstarScratch {
     generation: u32,
     seen_generation: Vec<u32>,
     g_scores: Vec<f32>,
@@ -76,12 +92,51 @@ struct AstarScratch {
 }
 
 impl AstarScratch {
+    pub(crate) fn clear_and_shrink(&mut self) {
+        self.generation = 0;
+        self.seen_generation = Vec::new();
+        self.g_scores = Vec::new();
+        self.came_from = Vec::new();
+        self.came_from_edge = Vec::new();
+        self.started_with_town = Vec::new();
+        self.goal_generation = Vec::new();
+        self.goal_costs = Vec::new();
+        self.goal_points = Vec::new();
+        self.open = BinaryHeap::new();
+    }
+
     fn begin_search(&mut self, state_bound: usize, node_bound: usize) -> u32 {
+        // Reclaim oversized buffers after large maps are removed
+        let state_shrink_limit = state_bound.max(4096) * 4;
+        if self.seen_generation.capacity() > state_shrink_limit {
+            let target = state_bound.max(1024);
+            self.seen_generation.truncate(target);
+            self.seen_generation.shrink_to(target);
+            self.g_scores.truncate(target);
+            self.g_scores.shrink_to(target);
+            self.came_from.truncate(target);
+            self.came_from.shrink_to(target);
+            self.came_from_edge.truncate(target);
+            self.came_from_edge.shrink_to(target);
+            self.started_with_town.truncate(target);
+            self.started_with_town.shrink_to(target);
+        }
+        let goal_shrink_limit = node_bound.max(4096) * 4;
+        if self.goal_generation.capacity() > goal_shrink_limit {
+            let target = node_bound.max(1024);
+            self.goal_generation.truncate(target);
+            self.goal_generation.shrink_to(target);
+            self.goal_costs.truncate(target);
+            self.goal_costs.shrink_to(target);
+            self.goal_points.truncate(target);
+            self.goal_points.shrink_to(target);
+        }
+
         if self.seen_generation.len() < state_bound {
             self.seen_generation.resize(state_bound, 0);
             self.g_scores.resize(state_bound, 0.0);
             self.came_from.resize(state_bound, NO_PARENT);
-            self.came_from_edge.resize(state_bound, NO_EDGE);
+            self.came_from_edge.resize(state_bound, EDGE_NONE);
             self.started_with_town.resize(state_bound, false);
         }
         if self.goal_generation.len() < node_bound {
@@ -100,11 +155,34 @@ impl AstarScratch {
         }
         self.generation
     }
-}
 
-thread_local! {
-    // Keep scratch buffers per-thread so Pathfinder queries stay &self and thread-safe without locking
-    static ASTAR_SCRATCH: RefCell<AstarScratch> = RefCell::new(AstarScratch::default());
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn relax(
+        &mut self,
+        generation: u32,
+        v_slot: usize,
+        v_map_id: usize,
+        v_point: Point2<f32>,
+        next_g: f32,
+        next_before_exit: bool,
+        u_slot: u32,
+        edge_tag: u32,
+        heuristic: &QueryHeuristic,
+    ) {
+        if self.seen_generation[v_slot] != generation || next_g < self.g_scores[v_slot] {
+            self.seen_generation[v_slot] = generation;
+            self.g_scores[v_slot] = next_g;
+            self.came_from[v_slot] = u_slot;
+            self.came_from_edge[v_slot] = edge_tag;
+            self.open.push(QueueState {
+                f_score: next_g + heuristic.estimate(v_map_id, v_point, next_before_exit),
+                g_score: next_g,
+                slot: v_slot as u32,
+                map_id: v_map_id as u32,
+            });
+        }
+    }
 }
 
 #[inline]
@@ -120,41 +198,15 @@ fn is_enter_key_allowed(
 }
 
 #[inline]
-fn get_edge_cost(
-    weight: &Edge,
-    source: NodeIndex,
-    target: NodeIndex,
-    graph: &StableGraph<Node, Edge>,
-    base_speed: f32,
-    start_or_end_is_bank: bool,
-    maps: &[Option<MapData>],
-) -> f32 {
-    match weight {
-        Edge::Walk(dist) => *dist / base_speed,
-        Edge::Hub => 0.0,
-        Edge::Transport(_) => TRANSPORT_COST,
-        Edge::Town => TOWN_WARP_COST,
-        Edge::Door(_) => {
-            let mut cost = DOOR_COST;
-            if start_or_end_is_bank {
-                return cost;
-            }
-            let source_is_bank = maps
-                .get(graph[source].map_id)
-                .and_then(Option::as_ref)
-                .is_some_and(|m| m.is_bank);
-            let target_is_bank = maps
-                .get(graph[target].map_id)
-                .and_then(Option::as_ref)
-                .is_some_and(|m| m.is_bank);
-            if !source_is_bank && target_is_bank {
-                cost += BANK_PENALTY;
-            }
-            cost
-        }
-        Edge::Enter(_) => ENTER_COST,
-        Edge::Leave(_) => LEAVE_COST,
-    }
+fn slot_to_node_id(active_maps: &[(usize, usize)], node_bound: usize, slot: usize) -> NodeId {
+    let base_slot = if slot >= node_bound {
+        slot - node_bound
+    } else {
+        slot
+    };
+    let idx = active_maps.partition_point(|&(off, _)| off <= base_slot) - 1;
+    let (offset, map_id) = active_maps[idx];
+    NodeId::new(map_id, (base_slot - offset) as u32)
 }
 
 pub(super) fn astar_multi(
@@ -169,11 +221,32 @@ pub(super) fn astar_multi(
         return None;
     }
 
-    let graph = &state.graph;
-    let node_bound = graph.node_bound();
+    // Assign compact scratch ranges only for maps that can participate in this query
+    let map_count = state.maps.len();
+    let mut map_offsets = vec![INACTIVE_MAP; map_count];
+    let mut active_maps: Vec<(usize, usize)> = Vec::with_capacity(map_count);
+    let mut node_bound = 0usize;
+    for (map_id, map_opt) in state.maps.iter().enumerate() {
+        if avoided_map_vec.get(map_id).copied().unwrap_or(false) {
+            continue;
+        }
+        let Some(map_data) = map_opt else {
+            continue;
+        };
+        let is_active = heuristic.is_map_reachable(map_id)
+            || (rules.must_reenter_target_map && map_id == rules.target_map_id);
+        if !is_active || map_data.nodes.is_empty() {
+            continue;
+        }
+        map_offsets[map_id] = node_bound as u32;
+        active_maps.push((node_bound, map_id));
+        node_bound += map_data.nodes.len();
+    }
+
     if node_bound == 0 {
         return None;
     }
+
     // Reserve a second state layer [node_bound..2*node_bound) when start and goal are in
     // different instances of the same map so exiting does not collide with re-entry scores
     let state_bound = if rules.must_reenter_target_map {
@@ -187,171 +260,292 @@ pub(super) fn astar_multi(
         0
     };
 
-    ASTAR_SCRATCH.with_borrow_mut(|scratch| {
-        let generation = scratch.begin_search(state_bound, node_bound);
+    // Reuse this Pathfinder's scratch buffers without blocking concurrent readers
+    let mut locked = state.astar_scratch.try_lock().ok();
+    let mut fallback = if locked.is_none() {
+        Some(AstarScratch::default())
+    } else {
+        None
+    };
+    let scratch = match locked.as_deref_mut() {
+        Some(s) => s,
+        None => fallback.as_mut().unwrap(),
+    };
 
-        let mut has_valid_goal = false;
-        for goal in terminal_goals {
-            let idx = goal.node.index();
-            if idx >= node_bound {
-                continue;
-            }
-            has_valid_goal = true;
-            if scratch.goal_generation[idx] != generation || goal.cost < scratch.goal_costs[idx] {
-                scratch.goal_generation[idx] = generation;
-                scratch.goal_costs[idx] = goal.cost;
-                scratch.goal_points[idx] = goal.point;
-            }
+    let generation = scratch.begin_search(state_bound, node_bound);
+
+    let mut has_valid_goal = false;
+    for goal in terminal_goals {
+        let map_id = goal.node.map_id as usize;
+        let offset = *map_offsets.get(map_id).unwrap_or(&INACTIVE_MAP);
+        if offset == INACTIVE_MAP {
+            continue;
         }
-        if !has_valid_goal {
-            return None;
+        let Some(map_data) = state.map_by_id(map_id) else {
+            continue;
+        };
+        if (goal.node.local as usize) >= map_data.nodes.len() {
+            continue;
         }
-
-        for start in starts {
-            let node_idx = start.node.index();
-            if node_idx >= node_bound {
-                continue;
-            }
-            let slot = start_offset + node_idx;
-            if scratch.seen_generation[slot] != generation || start.cost < scratch.g_scores[slot] {
-                scratch.seen_generation[slot] = generation;
-                scratch.g_scores[slot] = start.cost;
-                scratch.came_from[slot] = NO_PARENT;
-                scratch.came_from_edge[slot] = NO_EDGE;
-                scratch.started_with_town[slot] = start.is_town_warp;
-                let is_before_exit = rules.must_reenter_target_map;
-                let start_node = &graph[start.node];
-                scratch.open.push(QueueState {
-                    f_score: start.cost
-                        + heuristic.estimate(start_node.map_id, start_node.point, is_before_exit),
-                    g_score: start.cost,
-                    node_raw: slot as u32,
-                });
-            }
-        }
-
-        let mut best_goal_g = f32::INFINITY;
-        let mut best_goal_parent: Option<NodeIndex> = None;
-
-        while let Some(QueueState {
-            g_score, node_raw, ..
-        }) = scratch.open.pop()
+        let base_slot = offset as usize + goal.node.local as usize;
+        has_valid_goal = true;
+        if scratch.goal_generation[base_slot] != generation
+            || goal.cost < scratch.goal_costs[base_slot]
         {
-            if node_raw == VIRTUAL_GOAL {
-                if g_score > best_goal_g {
-                    continue;
-                }
-                let goal_node = best_goal_parent?;
-                let goal_point = scratch.goal_points[goal_node.index()];
-                let mut steps = Vec::new();
-                let mut cur_raw = goal_node.index() as u32;
-                let mut root_slot = goal_node.index();
-                while cur_raw != NO_PARENT {
-                    let cur_slot = cur_raw as usize;
-                    root_slot = cur_slot;
-                    let node_idx = if cur_slot >= node_bound {
-                        cur_slot - node_bound
-                    } else {
-                        cur_slot
-                    };
-                    let edge_raw = scratch.came_from_edge[cur_slot];
-                    let edge_idx = (edge_raw != NO_EDGE).then(|| EdgeIndex::new(edge_raw as usize));
-                    steps.push((NodeIndex::new(node_idx), edge_idx));
-                    cur_raw = scratch.came_from[cur_slot];
-                }
-                let has_initial_town_warp = scratch.started_with_town[root_slot];
-                steps.reverse();
-                return Some(AstarResult {
-                    steps,
-                    goal_point,
-                    has_initial_town_warp,
-                });
-            }
+            scratch.goal_generation[base_slot] = generation;
+            scratch.goal_costs[base_slot] = goal.cost;
+            scratch.goal_points[base_slot] = goal.point;
+        }
+    }
+    if !has_valid_goal {
+        return None;
+    }
 
-            let u_slot = node_raw as usize;
-            if scratch.seen_generation[u_slot] == generation && g_score > scratch.g_scores[u_slot] {
+    for start in starts {
+        let map_id = start.node.map_id as usize;
+        let offset = *map_offsets.get(map_id).unwrap_or(&INACTIVE_MAP);
+        if offset == INACTIVE_MAP {
+            continue;
+        }
+        let Some(map_data) = state.map_by_id(map_id) else {
+            continue;
+        };
+        let Some(start_node) = map_data.nodes.get(start.node.local as usize) else {
+            continue;
+        };
+        let slot = start_offset + offset as usize + start.node.local as usize;
+        if scratch.seen_generation[slot] != generation || start.cost < scratch.g_scores[slot] {
+            scratch.seen_generation[slot] = generation;
+            scratch.g_scores[slot] = start.cost;
+            scratch.came_from[slot] = NO_PARENT;
+            scratch.came_from_edge[slot] = EDGE_NONE;
+            scratch.started_with_town[slot] = start.is_town_warp;
+            let is_before_exit = rules.must_reenter_target_map;
+            scratch.open.push(QueueState {
+                f_score: start.cost + heuristic.estimate(map_id, start_node.point, is_before_exit),
+                g_score: start.cost,
+                slot: slot as u32,
+                map_id: map_id as u32,
+            });
+        }
+    }
+
+    let mut best_goal_g = f32::INFINITY;
+    let mut best_goal_slot: Option<usize> = None;
+
+    while let Some(QueueState {
+        g_score,
+        slot,
+        map_id: map_id_u32,
+        ..
+    }) = scratch.open.pop()
+    {
+        if slot == VIRTUAL_GOAL {
+            if g_score > best_goal_g {
                 continue;
             }
-            let is_before_exit = u_slot >= node_bound;
-            let u_node_idx = if is_before_exit {
-                u_slot - node_bound
-            } else {
-                u_slot
-            };
-            let u = NodeIndex::new(u_node_idx);
+            let goal_slot = best_goal_slot?;
+            let goal_point = scratch.goal_points[goal_slot];
+            let mut steps = Vec::new();
+            let mut cur_raw = goal_slot as u32;
+            let mut root_slot = goal_slot;
 
-            if !is_before_exit && scratch.goal_generation[u_node_idx] == generation {
-                let total_cost = g_score + scratch.goal_costs[u_node_idx];
-                if total_cost < best_goal_g {
-                    best_goal_g = total_cost;
-                    best_goal_parent = Some(u);
-                    scratch.open.push(QueueState {
-                        f_score: total_cost,
-                        g_score: total_cost,
-                        node_raw: VIRTUAL_GOAL,
-                    });
-                }
+            while cur_raw != NO_PARENT {
+                let cur_slot = cur_raw as usize;
+                root_slot = cur_slot;
+                let node_id = slot_to_node_id(&active_maps, node_bound, cur_slot);
+                let prev_raw = scratch.came_from[cur_slot];
+                let edge_tag = scratch.came_from_edge[cur_slot];
+                let step_edge = match edge_tag {
+                    EDGE_NONE => StepEdge::Start,
+                    EDGE_WALK => StepEdge::Walk,
+                    EDGE_HUB => StepEdge::Hub,
+                    EDGE_TOWN => StepEdge::Town,
+                    portal_idx => {
+                        let prev_id = slot_to_node_id(&active_maps, node_bound, prev_raw as usize);
+                        let from_map_id = prev_id.map_id as usize;
+                        let hub_idx = state.maps[from_map_id].as_ref().unwrap().nodes
+                            [prev_id.local as usize]
+                            .hub_idx;
+                        StepEdge::Portal {
+                            from_map_id,
+                            hub_idx,
+                            portal_idx,
+                        }
+                    }
+                };
+                steps.push((node_id, step_edge));
+                cur_raw = prev_raw;
             }
 
-            for edge in graph.edges(u) {
-                if matches!(edge.weight(), Edge::Town)
-                    && (!rules.can_use_town
-                        || is_before_exit
-                        || rules.no_town_map_id == Some(graph[u].map_id))
+            let has_initial_town_warp = scratch.started_with_town[root_slot];
+            steps.reverse();
+            return Some(AstarResult {
+                steps,
+                goal_point,
+                has_initial_town_warp,
+            });
+        }
+
+        let u_slot = slot as usize;
+        if scratch.seen_generation[u_slot] == generation && g_score > scratch.g_scores[u_slot] {
+            continue;
+        }
+        let is_before_exit = u_slot >= node_bound;
+        let u_base_slot = if is_before_exit {
+            u_slot - node_bound
+        } else {
+            u_slot
+        };
+
+        if !is_before_exit && scratch.goal_generation[u_base_slot] == generation {
+            let total_cost = g_score + scratch.goal_costs[u_base_slot];
+            if total_cost < best_goal_g {
+                best_goal_g = total_cost;
+                best_goal_slot = Some(u_base_slot);
+                scratch.open.push(QueueState {
+                    f_score: total_cost,
+                    g_score: total_cost,
+                    slot: VIRTUAL_GOAL,
+                    map_id: 0,
+                });
+            }
+        }
+
+        let u_map_id = map_id_u32 as usize;
+        let u_map_offset = map_offsets[u_map_id] as usize;
+        let u_local = (u_base_slot - u_map_offset) as u32;
+        let u_map = state.maps[u_map_id].as_ref().unwrap();
+        let u_node = u_map.nodes[u_local as usize];
+
+        if u_node.is_hub() {
+            let hub = &u_map.hubs[u_node.hub_idx as usize];
+            for (portal_idx, portal) in hub.portals.iter().enumerate() {
+                if let PortalKind::Enter { key, .. } = &portal.kind
+                    && !is_enter_key_allowed(key.as_deref(), rules.allowed_keys)
                 {
                     continue;
                 }
-                if let Edge::Enter(data) = edge.weight()
-                    && !is_enter_key_allowed(data.1.as_deref(), rules.allowed_keys)
-                {
-                    continue;
-                }
-                let v = edge.target();
-                let v_node = &graph[v];
-                let v_map_id = v_node.map_id;
-                if avoided_map_vec.get(v_map_id).copied().unwrap_or(false) {
-                    continue;
-                }
-                if !heuristic.is_map_reachable(v_map_id) {
-                    // Skip maps that have no valid route to the destination under active keys/avoidMaps
+                let v_map_id = portal.target_map_id;
+                let v_offset = *map_offsets.get(v_map_id).unwrap_or(&INACTIVE_MAP);
+                if v_offset == INACTIVE_MAP || !heuristic.is_map_reachable(v_map_id) {
+                    // Skip maps that are avoided or cannot reach the destination under active keys
                     continue;
                 }
 
-                let edge_cost = get_edge_cost(
-                    edge.weight(),
-                    edge.source(),
-                    edge.target(),
-                    graph,
-                    rules.base_speed,
-                    rules.is_bank_endpoint,
-                    &state.maps,
-                );
+                let edge_cost = match &portal.kind {
+                    PortalKind::Door(_) => {
+                        if !rules.is_bank_endpoint && portal.has_bank_penalty {
+                            DOOR_COST + BANK_PENALTY
+                        } else {
+                            DOOR_COST
+                        }
+                    }
+                    PortalKind::Transport(_) => TRANSPORT_COST,
+                    PortalKind::Enter { .. } => ENTER_COST,
+                    PortalKind::Leave(_) => LEAVE_COST,
+                };
                 let next_g = g_score + edge_cost;
                 let next_before_exit = is_before_exit
                     && v_map_id == rules.target_map_id
-                    && !matches!(edge.weight(), Edge::Enter(_));
+                    && !matches!(portal.kind, PortalKind::Enter { .. });
+                let v_base_slot = v_offset as usize + portal.target_node as usize;
                 let v_slot = if next_before_exit {
-                    node_bound + v.index()
+                    node_bound + v_base_slot
                 } else {
-                    v.index()
+                    v_base_slot
                 };
-                if scratch.seen_generation[v_slot] != generation
-                    || next_g < scratch.g_scores[v_slot]
-                {
-                    scratch.seen_generation[v_slot] = generation;
-                    scratch.g_scores[v_slot] = next_g;
-                    scratch.came_from[v_slot] = u_slot as u32;
-                    scratch.came_from_edge[v_slot] = edge.id().index() as u32;
-                    scratch.open.push(QueueState {
-                        f_score: next_g
-                            + heuristic.estimate(v_map_id, v_node.point, next_before_exit),
-                        g_score: next_g,
-                        node_raw: v_slot as u32,
-                    });
-                }
+                let v_point =
+                    state.maps[v_map_id].as_ref().unwrap().nodes[portal.target_node as usize].point;
+                scratch.relax(
+                    generation,
+                    v_slot,
+                    v_map_id,
+                    v_point,
+                    next_g,
+                    next_before_exit,
+                    slot,
+                    portal_idx as u32,
+                    heuristic,
+                );
             }
+            continue;
         }
 
-        None
-    })
+        let layer_offset = if is_before_exit {
+            node_bound + u_map_offset
+        } else {
+            u_map_offset
+        };
+
+        // Expand contiguous static mesh walk edges on the same map
+        for &WalkEdge { target, dist } in u_map.walk_edges_of(u_local) {
+            let next_g = g_score + dist / rules.base_speed;
+            let v_slot = layer_offset + target as usize;
+            let v_point = u_map.nodes[target as usize].point;
+            scratch.relax(
+                generation,
+                v_slot,
+                u_map_id,
+                v_point,
+                next_g,
+                is_before_exit,
+                slot,
+                EDGE_WALK,
+                heuristic,
+            );
+        }
+
+        // Expand cheat-path walk edges only if this map has any
+        for &WalkEdge { target, dist } in u_map.cheat_edges_of(u_local) {
+            let next_g = g_score + dist / rules.base_speed;
+            let v_slot = layer_offset + target as usize;
+            let v_point = u_map.nodes[target as usize].point;
+            scratch.relax(
+                generation,
+                v_slot,
+                u_map_id,
+                v_point,
+                next_g,
+                is_before_exit,
+                slot,
+                EDGE_WALK,
+                heuristic,
+            );
+        }
+
+        // Expand zero-cost edges into nearby door/transporter/leave hubs
+        for &hub_local in u_map.hub_targets_of(u_local) {
+            let v_slot = layer_offset + hub_local as usize;
+            let v_point = u_map.nodes[hub_local as usize].point;
+            scratch.relax(
+                generation,
+                v_slot,
+                u_map_id,
+                v_point,
+                g_score,
+                is_before_exit,
+                slot,
+                EDGE_HUB,
+                heuristic,
+            );
+        }
+
+        // Expand town warp from secondary spawns (such as door arrival spawns) back to spawn 0
+        if u_node.is_town_source
+            && rules.can_use_town
+            && !is_before_exit
+            && rules.no_town_map_id != Some(u_map_id)
+            && let Some(town_local) = u_map.town_spawn
+        {
+            let next_g = g_score + TOWN_WARP_COST;
+            let v_slot = u_map_offset + town_local as usize;
+            let v_point = u_map.nodes[town_local as usize].point;
+            scratch.relax(
+                generation, v_slot, u_map_id, v_point, next_g, false, slot, EDGE_TOWN, heuristic,
+            );
+        }
+    }
+
+    None
 }

@@ -1,10 +1,10 @@
-use petgraph::stable_graph::{EdgeIndex, NodeIndex};
 use spade::Point2;
 
 use crate::geometry::dist_points_f32;
 use crate::pathfinding::move_node;
+use crate::pathfinding::search::StepEdge;
 use crate::state::{
-    BANK_PENALTY, DOOR_COST, ENTER_COST, Edge, LEAVE_COST, MapPoint, PathfinderState,
+    BANK_PENALTY, DOOR_COST, ENTER_COST, LEAVE_COST, MapPoint, NodeId, PathfinderState, PortalKind,
     TOWN_WARP_COST, TRANSPORT_COST,
 };
 use crate::walkability::can_walk_on_map;
@@ -155,52 +155,53 @@ pub(super) fn simplify_path(
 
 pub(super) fn build_path(
     state: &PathfinderState,
-    steps: &[(NodeIndex, Option<EdgeIndex>)],
+    steps: &[(NodeId, StepEdge)],
     destination: MapPoint<'_>,
     has_initial_town_warp: bool,
 ) -> Vec<PathNode> {
-    let graph = &state.graph;
     let mut path_nodes: Vec<PathNode> = Vec::with_capacity(steps.len() + 1);
-    for (i, &(idx, edge_idx)) in steps.iter().enumerate() {
-        let node = &graph[idx];
-        if node.is_hub {
+    for (i, &(node_id, step_edge)) in steps.iter().enumerate() {
+        let Some(map_data) = state.map_by_id(node_id.map_id as usize) else {
+            continue;
+        };
+        let node = map_data.nodes[node_id.local as usize];
+        if node.is_hub() {
             // Skip zero-cost exit hubs so the next transition step reads its edge directly from the hub
             continue;
         }
 
-        // Read the exact edge recorded during A* rather than re-scanning parallel edges
-        let edge = if i == 0 && has_initial_town_warp {
-            Some(&Edge::Town)
+        let (method, spawn, key) = if i == 0 && has_initial_town_warp {
+            (PathMethod::Town, None, None)
         } else {
-            edge_idx.and_then(|e| graph.edge_weight(e))
+            match step_edge {
+                StepEdge::Town => (PathMethod::Town, None, None),
+                StepEdge::Portal {
+                    from_map_id,
+                    hub_idx,
+                    portal_idx,
+                } => {
+                    let portal = &state.maps[from_map_id].as_ref().unwrap().hubs[hub_idx as usize]
+                        .portals[portal_idx as usize];
+                    match &portal.kind {
+                        PortalKind::Door(s) => (PathMethod::Door, Some(*s), None),
+                        PortalKind::Transport(s) => (PathMethod::Transport, Some(*s), None),
+                        PortalKind::Enter { spawn: s, key } => {
+                            (PathMethod::Enter, Some(*s), key.clone())
+                        }
+                        PortalKind::Leave(s) => (PathMethod::Leave, Some(*s), None),
+                    }
+                }
+                StepEdge::Start | StepEdge::Walk | StepEdge::Hub => (PathMethod::Move, None, None),
+            }
         };
 
         path_nodes.push(PathNode {
-            map: state
-                .map_by_id(node.map_id)
-                .map(|m| m.name.clone())
-                .unwrap_or_default(),
+            map: map_data.name.clone(),
             x: node.point.x,
             y: node.point.y,
-            method: match edge {
-                Some(Edge::Town) => PathMethod::Town,
-                Some(Edge::Door(_)) => PathMethod::Door,
-                Some(Edge::Transport(_)) => PathMethod::Transport,
-                Some(Edge::Enter(_)) => PathMethod::Enter,
-                Some(Edge::Leave(_)) => PathMethod::Leave,
-                _ => PathMethod::Move,
-            },
-            spawn: match edge {
-                Some(Edge::Door(spawn) | Edge::Transport(spawn) | Edge::Leave(spawn)) => {
-                    Some(*spawn)
-                }
-                Some(Edge::Enter(data)) => Some(data.0),
-                _ => None,
-            },
-            key: match edge {
-                Some(Edge::Enter(data)) => data.1.clone(),
-                _ => None,
-            },
+            method,
+            spawn,
+            key,
         });
     }
 

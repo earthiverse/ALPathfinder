@@ -115,8 +115,8 @@ impl QueryHeuristic {
                 continue;
             };
             spawn_counts[map_id] = map_data.spawn_nodes.len();
-            for &node_idx in &map_data.spawn_nodes {
-                spawn_points.push(state.graph[node_idx].point);
+            for &local in &map_data.spawn_nodes {
+                spawn_points.push(map_data.nodes[local as usize].point);
                 spawn_map_ids.push(map_id);
             }
         }

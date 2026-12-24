@@ -2,22 +2,22 @@ mod heuristic;
 mod search;
 mod simplify;
 
-use petgraph::stable_graph::NodeIndex;
 use rustc_hash::FxHashSet;
 use spade::{FloatTriangulation, Point2, Triangulation};
 
 use crate::geometry::dist_points_f32;
-use crate::state::{DEFAULT_SPEED, Edge, MapPoint, PathfinderState, TOWN_WARP_COST};
+use crate::state::{DEFAULT_SPEED, MapPoint, NodeId, PathfinderState, PortalKind, TOWN_WARP_COST};
 use crate::walkability::{can_walk_on_map, walkable_vertices_at_point};
 use crate::{PathMethod, PathNode, PathOptions};
 
 use self::heuristic::{QueryHeuristic, SearchRules};
+pub(crate) use self::search::AstarScratch;
 use self::search::{SearchStart, astar_multi};
 use self::simplify::{TravelCostRules, build_path, path_travel_cost, simplify_path};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TerminalGoal {
-    pub(crate) node: NodeIndex,
+    pub(crate) node: NodeId,
     pub(crate) cost: f32,
     pub(crate) point: Point2<f32>,
 }
@@ -89,15 +89,14 @@ pub(crate) fn move_node(target: MapPoint<'_>) -> PathNode {
 }
 
 impl PathfinderState {
-    pub(crate) fn find_closest_node(&self, query: MapPoint<'_>) -> Option<NodeIndex> {
+    pub(crate) fn find_closest_node(&self, query: MapPoint<'_>) -> Option<NodeId> {
         if !query.is_finite() {
             return None;
         }
 
         let target_map_id = *self.map_indices.get(query.map)?;
         let map_data = self.map_by_id(target_map_id)?;
-        let nodes_for_map = &map_data.nodes;
-        if nodes_for_map.is_empty() {
+        if map_data.nodes.is_empty() {
             return None;
         }
         let grid = &map_data.grid;
@@ -105,51 +104,53 @@ impl PathfinderState {
 
         let local_vertices = walkable_vertices_at_point(grid, query_point)?;
 
-        let try_candidate =
-            |best: &mut Option<(NodeIndex, f32)>, node_index: NodeIndex, pos: Point2<f32>| {
-                let dx = pos.x - query_point.x;
-                let dy = pos.y - query_point.y;
-                let dist_sq = dx * dx + dy * dy;
-                if best.is_some_and(|(_, best_d2)| dist_sq >= best_d2) {
-                    return;
-                }
-                if can_walk_on_map(map_data, pos, query_point) {
-                    *best = Some((node_index, dist_sq));
-                }
-            };
+        let try_candidate = |best: &mut Option<(u32, f32)>, local: u32, pos: Point2<f32>| {
+            let dx = pos.x - query_point.x;
+            let dy = pos.y - query_point.y;
+            let dist_sq = dx * dx + dy * dy;
+            if best.is_some_and(|(_, best_d2)| dist_sq >= best_d2) {
+                return;
+            }
+            if can_walk_on_map(map_data, pos, query_point) {
+                *best = Some((local, dist_sq));
+            }
+        };
 
-        let mut best: Option<(NodeIndex, f32)> = None;
+        let mut best: Option<(u32, f32)> = None;
         for v_handle in local_vertices.into_iter().flatten() {
             let v = grid.vertex(v_handle);
-            try_candidate(&mut best, v.data().node_index, v.position());
+            try_candidate(&mut best, v.data().local_node, v.position());
         }
 
-        if let Some((best_idx, best_d2)) = best {
+        if let Some((best_local, best_d2)) = best {
             if best_d2 == 0.0 {
-                return Some(best_idx);
+                return Some(NodeId::new(target_map_id, best_local));
             }
 
             for v in grid.get_vertices_in_circle(query_point, best_d2) {
-                try_candidate(&mut best, v.data().node_index, v.position());
+                try_candidate(&mut best, v.data().local_node, v.position());
             }
 
             // Cheat-path endpoints live in cheat_nodes rather than the CDT
-            for &idx in &map_data.cheat_nodes {
-                try_candidate(&mut best, idx, self.graph[idx].point);
+            for &local in &map_data.cheat_nodes {
+                try_candidate(&mut best, local, map_data.nodes[local as usize].point);
             }
 
-            return best.map(|(idx, _)| idx);
+            return best.map(|(local, _)| NodeId::new(target_map_id, local));
         }
 
         // Fallback if none of the local vertices are directly walkable
-        for &idx in nodes_for_map {
-            try_candidate(&mut best, idx, self.graph[idx].point);
+        for (local, node) in map_data.nodes.iter().enumerate() {
+            if node.is_hub() {
+                continue;
+            }
+            try_candidate(&mut best, local as u32, node.point);
         }
 
-        best.map(|(idx, _)| idx)
+        best.map(|(local, _)| NodeId::new(target_map_id, local))
     }
 
-    pub(crate) fn find_walkable_anchors(&self, query: MapPoint<'_>) -> Vec<(NodeIndex, f32)> {
+    pub(crate) fn find_walkable_anchors(&self, query: MapPoint<'_>) -> Vec<(NodeId, f32)> {
         if !query.is_finite() {
             return Vec::new();
         }
@@ -160,8 +161,7 @@ impl PathfinderState {
         let Some(map_data) = self.map_by_id(target_map_id) else {
             return Vec::new();
         };
-        let nodes_for_map = &map_data.nodes;
-        if nodes_for_map.is_empty() {
+        if map_data.nodes.is_empty() {
             return Vec::new();
         }
         let grid = &map_data.grid;
@@ -171,56 +171,60 @@ impl PathfinderState {
             return Vec::new();
         };
 
-        let mut anchors: Vec<(NodeIndex, f32)> = Vec::with_capacity(4);
+        let mut anchors: Vec<(NodeId, f32)> = Vec::with_capacity(4);
         let mut min_d2 = f32::INFINITY;
 
-        let try_push = |anchors: &mut Vec<(NodeIndex, f32)>,
-                        min_d2: &mut f32,
-                        node_index: NodeIndex,
-                        pos: Point2<f32>| {
-            if anchors.iter().any(|&(idx, _)| idx == node_index) {
-                return;
-            }
-            if !can_walk_on_map(map_data, pos, query_point) {
-                return;
-            }
-            let dist = dist_points_f32(pos, query_point);
-            let dx = pos.x - query_point.x;
-            let dy = pos.y - query_point.y;
-            let d2 = dx * dx + dy * dy;
-            if d2 < *min_d2 {
-                *min_d2 = d2;
-            }
-            anchors.push((node_index, dist));
-        };
+        let try_push =
+            |anchors: &mut Vec<(NodeId, f32)>, min_d2: &mut f32, local: u32, pos: Point2<f32>| {
+                let node_id = NodeId::new(target_map_id, local);
+                if anchors.iter().any(|&(id, _)| id == node_id) {
+                    return;
+                }
+                if !can_walk_on_map(map_data, pos, query_point) {
+                    return;
+                }
+                let dist = dist_points_f32(pos, query_point);
+                let dx = pos.x - query_point.x;
+                let dy = pos.y - query_point.y;
+                let d2 = dx * dx + dy * dy;
+                if d2 < *min_d2 {
+                    *min_d2 = d2;
+                }
+                anchors.push((node_id, dist));
+            };
 
         for v_handle in local_vertices.into_iter().flatten() {
             let v = grid.vertex(v_handle);
             let pos = v.position();
-            let node_index = v.data().node_index;
+            let local = v.data().local_node;
             if pos == query_point && can_walk_on_map(map_data, pos, query_point) {
-                return vec![(node_index, 0.0)];
+                return vec![(NodeId::new(target_map_id, local), 0.0)];
             }
-            try_push(&mut anchors, &mut min_d2, node_index, pos);
+            try_push(&mut anchors, &mut min_d2, local, pos);
         }
 
         if min_d2.is_finite() && min_d2 > 0.0 {
             for v in grid.get_vertices_in_circle(query_point, min_d2) {
-                try_push(&mut anchors, &mut min_d2, v.data().node_index, v.position());
+                try_push(&mut anchors, &mut min_d2, v.data().local_node, v.position());
             }
         }
 
         // Include walkable cheat-path endpoints on this map since they are not stored in the CDT
-        for &idx in &map_data.cheat_nodes {
-            try_push(&mut anchors, &mut min_d2, idx, self.graph[idx].point);
+        for &local in &map_data.cheat_nodes {
+            try_push(
+                &mut anchors,
+                &mut min_d2,
+                local,
+                map_data.nodes[local as usize].point,
+            );
         }
 
         if anchors.is_empty()
-            && let Some(idx) = self.find_closest_node(query)
+            && let Some(node_id) = self.find_closest_node(query)
         {
-            let pos = self.graph[idx].point;
+            let pos = map_data.nodes[node_id.local as usize].point;
             let dist = dist_points_f32(pos, query_point);
-            anchors.push((idx, dist));
+            anchors.push((node_id, dist));
         }
 
         anchors
@@ -250,7 +254,7 @@ impl PathfinderState {
         if let Some(map_data) = self.map_by_id(start_map_id) {
             if !is_town_avoided && let Some(town_spawn) = map_data.town_spawn {
                 starts.push(SearchStart {
-                    node: town_spawn,
+                    node: NodeId::new(start_map_id, town_spawn),
                     cost: TOWN_WARP_COST,
                     is_town_warp: true,
                 });
@@ -259,11 +263,12 @@ impl PathfinderState {
             let leave_hub = map_data
                 .outgoing_links
                 .iter()
-                .find_map(|link| matches!(link.edge, Edge::Leave(_)).then_some(link.hub_node));
-            if let Some(hub_node) = leave_hub {
+                .find_map(|link| matches!(link.kind, PortalKind::Leave(_)).then_some(link.hub_idx));
+            if let Some(hub_idx) = leave_hub {
                 // Seed leave directly from the start map so leaving never pays a walk to spawn 0
+                let hub_node = map_data.hubs[hub_idx as usize].node;
                 starts.push(SearchStart {
-                    node: hub_node,
+                    node: NodeId::new(start_map_id, hub_node),
                     cost: 0.0,
                     is_town_warp: false,
                 });

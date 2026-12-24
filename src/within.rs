@@ -9,7 +9,7 @@ use crate::geometry::{
     point_toward_target_within,
 };
 use crate::pathfinding::{ResolvedEndpoints, ResolvedPathOptions, TerminalGoal, move_node};
-use crate::state::{Cdt, MapPoint, PathfinderState, TOWN_WARP_COST};
+use crate::state::{Cdt, MapPoint, NodeId, PathfinderState, TOWN_WARP_COST};
 use crate::walkability::{
     can_walk_segment_on_grid, for_each_seed_face_at_point, is_walkable_face_handle,
     is_walkable_grid,
@@ -190,7 +190,7 @@ impl PathfinderState {
                     closest_point_in_face_and_disk(end_grid, face, v.position(), to.point, radius)
                 {
                     terminal_goals.push(TerminalGoal {
-                        node: v.data().node_index,
+                        node: NodeId::new(end_map_id, v.data().local_node),
                         cost: dist / opts.base_speed,
                         point: q,
                     });
@@ -204,7 +204,7 @@ impl PathfinderState {
                 let pos = v.position();
                 if dist_f64(point_to_f64(pos), target_t) <= radius as f64 {
                     terminal_goals.push(TerminalGoal {
-                        node: v.data().node_index,
+                        node: NodeId::new(end_map_id, v.data().local_node),
                         cost: 0.0,
                         point: pos,
                     });
@@ -228,7 +228,7 @@ impl PathfinderState {
                         let q = Point2::new(qx as f32, qy as f32);
                         if is_valid_within_point(end_grid, q, target_t, radius as f64) {
                             terminal_goals.push(TerminalGoal {
-                                node: v.data().node_index,
+                                node: NodeId::new(end_map_id, v.data().local_node),
                                 cost: d2.sqrt() as f32 / opts.base_speed,
                                 point: q,
                             });
@@ -238,13 +238,13 @@ impl PathfinderState {
             }
         }
 
-        if let Some(cheat_nodes) = self.map_by_id(end_map_id).map(|m| m.cheat_nodes.as_slice()) {
+        if let Some(end_map) = self.map_by_id(end_map_id) {
             let target_t = point_to_f64(to.point);
-            for &idx in cheat_nodes {
-                let pos = self.graph[idx].point;
+            for &local in &end_map.cheat_nodes {
+                let pos = end_map.nodes[local as usize].point;
                 if is_valid_within_point(end_grid, pos, target_t, radius as f64) {
                     terminal_goals.push(TerminalGoal {
-                        node: idx,
+                        node: NodeId::new(end_map_id, local),
                         cost: 0.0,
                         point: pos,
                     });

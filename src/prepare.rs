@@ -1,6 +1,4 @@
 use clipper2_rust::{ClipType, Clipper64, FillRule, PathType, Paths64, Point};
-use petgraph::stable_graph::{NodeIndex, StableGraph};
-use petgraph::visit::EdgeRef;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::handles::{FixedDirectedEdgeHandle, FixedVertexHandle};
 use spade::{
@@ -13,8 +11,9 @@ use std::mem;
 use crate::g::{GData, GGeometry, GMap};
 use crate::geometry::dist_points_f32;
 use crate::state::{
-    Cdt, CdtVertex, CheatPath, DOOR_COST, Edge, ExitReach, KeyGate, LEAVE_COST, MapData, MapExit,
-    Node, OutgoingLink, PathfinderState, TRANSPORT_COST, point_key,
+    Cdt, CdtVertex, CheatPath, DOOR_COST, ExitHub, ExitReach, KeyGate, LEAVE_COST, MapData,
+    MapExit, MapNode, NO_HUB, OutgoingLink, PathfinderState, PortalEdge, PortalKind,
+    TRANSPORT_COST, WalkEdge, point_key,
 };
 use crate::walkability::{is_walkable_grid, is_walkable_vertex_handle};
 
@@ -30,46 +29,6 @@ pub(crate) fn has_transporter_npc(map: &GMap) -> bool {
     map.npcs
         .as_ref()
         .is_some_and(|npcs| npcs.iter().any(|npc| npc.id == "transporter"))
-}
-
-fn get_or_add_local_node(
-    graph: &mut StableGraph<Node, Edge>,
-    local_nodes: &mut FxHashMap<[u32; 2], NodeIndex>,
-    map_nodes: &mut Vec<NodeIndex>,
-    map_id: usize,
-    point: Point2<f32>,
-) -> NodeIndex {
-    *local_nodes.entry(point_key(point)).or_insert_with(|| {
-        let idx = graph.add_node(Node {
-            map_id,
-            point,
-            is_hub: false,
-        });
-        map_nodes.push(idx);
-        idx
-    })
-}
-
-fn add_exit_hub(
-    graph: &mut StableGraph<Node, Edge>,
-    hub_nodes: &mut Vec<NodeIndex>,
-    map_id: usize,
-    point: Point2<f32>,
-    mut source_nodes: Vec<NodeIndex>,
-) -> NodeIndex {
-    // Keep one-way exit hubs out of map_nodes so closest-node lookups never snap onto them
-    let hub_node = graph.add_node(Node {
-        map_id,
-        point,
-        is_hub: true,
-    });
-    hub_nodes.push(hub_node);
-    source_nodes.sort_unstable();
-    source_nodes.dedup();
-    for src_node in source_nodes {
-        graph.add_edge(src_node, hub_node, Edge::Hub);
-    }
-    hub_node
 }
 
 fn flood_fill_holes(triangulation: &mut Cdt, spawn_points: &[FixedVertexHandle]) {
@@ -138,10 +97,10 @@ struct PendingDoor {
     rect_min: Point2<f32>,
     rect_max: Point2<f32>,
     spawn_point: Point2<f32>,
-    spawn_node: NodeIndex,
+    spawn_node: u32,
     target_map: String,
     target_spawn: usize,
-    edge: Edge,
+    kind: PortalKind,
 }
 
 fn build_wall_polygons(geometry: &GGeometry) -> Paths64 {
@@ -188,23 +147,55 @@ fn build_wall_polygons(geometry: &GGeometry) -> Paths64 {
     sol
 }
 
-struct MapMeshBuilder<'a> {
-    graph: &'a mut StableGraph<Node, Edge>,
-    map_id: usize,
+struct MapMeshBuilder {
     triangulation: Cdt,
-    local_nodes: FxHashMap<[u32; 2], NodeIndex>,
-    map_nodes: Vec<NodeIndex>,
+    local_nodes: FxHashMap<[u32; 2], u32>,
+    nodes: Vec<MapNode>,
+    hubs: Vec<ExitHub>,
+    pending_hub_edges: Vec<(u32, u32)>,
 }
 
-impl<'a> MapMeshBuilder<'a> {
-    fn new(graph: &'a mut StableGraph<Node, Edge>, map_id: usize) -> Self {
+impl MapMeshBuilder {
+    fn new() -> Self {
         Self {
-            graph,
-            map_id,
             triangulation: ConstrainedDelaunayTriangulation::new(),
             local_nodes: HashMap::with_hasher(FxBuildHasher),
-            map_nodes: Vec::new(),
+            nodes: Vec::new(),
+            hubs: Vec::new(),
+            pending_hub_edges: Vec::new(),
         }
+    }
+
+    fn get_or_add_local_node(&mut self, point: Point2<f32>) -> u32 {
+        *self.local_nodes.entry(point_key(point)).or_insert_with(|| {
+            let idx = self.nodes.len() as u32;
+            self.nodes.push(MapNode {
+                point,
+                hub_idx: NO_HUB,
+                is_town_source: false,
+            });
+            idx
+        })
+    }
+
+    fn add_exit_hub(&mut self, point: Point2<f32>, mut source_nodes: Vec<u32>) -> u32 {
+        let hub_idx = self.hubs.len() as u32;
+        let hub_node = self.nodes.len() as u32;
+        self.nodes.push(MapNode {
+            point,
+            hub_idx,
+            is_town_source: false,
+        });
+        self.hubs.push(ExitHub {
+            node: hub_node,
+            portals: Vec::new(),
+        });
+        source_nodes.sort_unstable();
+        source_nodes.dedup();
+        for src_node in source_nodes {
+            self.pending_hub_edges.push((src_node, hub_node));
+        }
+        hub_idx
     }
 
     fn populate_walls_and_spawns(
@@ -213,21 +204,19 @@ impl<'a> MapMeshBuilder<'a> {
         spawns: &[[f32; 2]],
     ) -> Result<Vec<FixedVertexHandle>, ()> {
         for path in wall_paths.into_iter() {
-            let add_result = self.triangulation.add_constraint_edges(
-                path.into_iter().map(|point| {
+            let vertices: Vec<CdtVertex> = path
+                .into_iter()
+                .map(|point| {
                     let point = Point2::new(point.x as f32, point.y as f32);
-                    let node_index = get_or_add_local_node(
-                        self.graph,
-                        &mut self.local_nodes,
-                        &mut self.map_nodes,
-                        self.map_id,
-                        point,
-                    );
-                    CdtVertex { point, node_index }
-                }),
-                true,
-            );
-            if add_result.is_err() {
+                    let local_node = self.get_or_add_local_node(point);
+                    CdtVertex { point, local_node }
+                })
+                .collect();
+            if self
+                .triangulation
+                .add_constraint_edges(vertices, true)
+                .is_err()
+            {
                 return Err(());
             }
         }
@@ -235,16 +224,10 @@ impl<'a> MapMeshBuilder<'a> {
         let mut spawn_handles: Vec<FixedVertexHandle> = Vec::with_capacity(spawns.len());
         for &[x, y] in spawns {
             let point = Point2 { x, y };
-            let node_index = get_or_add_local_node(
-                self.graph,
-                &mut self.local_nodes,
-                &mut self.map_nodes,
-                self.map_id,
-                point,
-            );
+            let local_node = self.get_or_add_local_node(point);
             let handle = self
                 .triangulation
-                .insert(CdtVertex { point, node_index })
+                .insert(CdtVertex { point, local_node })
                 .map_err(|_| ())?;
             spawn_handles.push(handle);
         }
@@ -259,22 +242,16 @@ impl<'a> MapMeshBuilder<'a> {
         if self.local_nodes.contains_key(&point_key(point)) {
             return false;
         }
-        let node_index = get_or_add_local_node(
-            self.graph,
-            &mut self.local_nodes,
-            &mut self.map_nodes,
-            self.map_id,
-            point,
-        );
+        let local_node = self.get_or_add_local_node(point);
         self.triangulation
-            .insert(CdtVertex { point, node_index })
+            .insert(CdtVertex { point, local_node })
             .is_ok()
     }
 
     fn collect_and_insert_doors(
         &mut self,
         map: &GMap,
-        spawn_nodes: &[NodeIndex],
+        spawn_nodes: &[u32],
     ) -> (Vec<PendingDoor>, bool) {
         let mut pending_doors: Vec<PendingDoor> = Vec::with_capacity(map.doors.len());
         let mut has_inserted = false;
@@ -324,10 +301,13 @@ impl<'a> MapMeshBuilder<'a> {
                 }
             }
 
-            let edge = if door.requires_key {
-                Edge::Enter(Box::new((door.spawn_to, door.key.clone())))
+            let kind = if door.requires_key {
+                PortalKind::Enter {
+                    spawn: door.spawn_to,
+                    key: door.key.clone(),
+                }
             } else {
-                Edge::Door(door.spawn_to)
+                PortalKind::Door(door.spawn_to)
             };
 
             pending_doors.push(PendingDoor {
@@ -337,7 +317,7 @@ impl<'a> MapMeshBuilder<'a> {
                 spawn_node,
                 target_map: door.map_to.clone(),
                 target_spawn: door.spawn_to as usize,
-                edge,
+                kind,
             });
         }
 
@@ -394,15 +374,14 @@ impl<'a> MapMeshBuilder<'a> {
     fn wire_door_hubs(
         &mut self,
         pending_doors: Vec<PendingDoor>,
-        hub_nodes: &mut Vec<NodeIndex>,
         outgoing_links: &mut Vec<OutgoingLink>,
     ) {
         for door in pending_doors {
-            let mut source_nodes: Vec<NodeIndex> = self
+            let mut source_nodes: Vec<u32> = self
                 .triangulation
                 .get_vertices_in_rectangle(door.rect_min, door.rect_max)
                 .filter(|v| is_walkable_vertex_handle(&self.triangulation, v.fix()))
-                .map(|v| v.data().node_index)
+                .map(|v| v.data().local_node)
                 .collect();
             source_nodes.push(door.spawn_node);
 
@@ -416,23 +395,16 @@ impl<'a> MapMeshBuilder<'a> {
                 door.rect_max.y.max(door.spawn_point.y),
             );
 
-            let hub_node = add_exit_hub(
-                self.graph,
-                hub_nodes,
-                self.map_id,
-                door.spawn_point,
-                source_nodes,
-            );
-
+            let hub_idx = self.add_exit_hub(door.spawn_point, source_nodes);
             outgoing_links.push(OutgoingLink {
-                hub_node,
+                hub_idx,
                 reach: ExitReach::Rect {
                     min: reach_min,
                     max: reach_max,
                 },
                 target_map: door.target_map,
                 target_spawn: door.target_spawn,
-                edge: door.edge,
+                kind: door.kind,
                 exit_cost: DOOR_COST,
             });
         }
@@ -443,57 +415,117 @@ impl<'a> MapMeshBuilder<'a> {
         map_name: &str,
         transporter_points: Vec<Point2<f32>>,
         places: Option<&HashMap<String, u8>>,
-        hub_nodes: &mut Vec<NodeIndex>,
         outgoing_links: &mut Vec<OutgoingLink>,
     ) {
         let Some(places) = places else {
             return;
         };
         for point in transporter_points {
-            let source_nodes: Vec<NodeIndex> = self
+            let source_nodes: Vec<u32> = self
                 .triangulation
                 .get_vertices_in_circle(point, TRANSPORT_RADIUS_SQUARED)
                 .filter(|v| is_walkable_vertex_handle(&self.triangulation, v.fix()))
-                .map(|v| v.data().node_index)
+                .map(|v| v.data().local_node)
                 .collect();
             if source_nodes.is_empty() {
                 continue;
             }
-            let hub_node = add_exit_hub(self.graph, hub_nodes, self.map_id, point, source_nodes);
+            let hub_idx = self.add_exit_hub(point, source_nodes);
 
             for (destination_map_name, &destination_spawn_index) in places {
                 if destination_map_name == map_name {
                     continue; // Can't transport to same map
                 }
                 outgoing_links.push(OutgoingLink {
-                    hub_node,
+                    hub_idx,
                     reach: ExitReach::Circle {
                         center: point,
                         radius: TRANSPORT_RADIUS,
                     },
                     target_map: destination_map_name.clone(),
                     target_spawn: destination_spawn_index as usize,
-                    edge: Edge::Transport(destination_spawn_index),
+                    kind: PortalKind::Transport(destination_spawn_index),
                     exit_cost: TRANSPORT_COST,
                 });
             }
         }
     }
 
-    fn add_walk_edges(&mut self) {
+    fn build_walk_csr(&self, mesh_node_count: usize) -> (Vec<u32>, Vec<WalkEdge>) {
+        let mut degrees = vec![0u32; mesh_node_count];
         for edge in self.triangulation.undirected_edges() {
             if !edge.data().data().reachable {
                 continue;
             }
-
             let [p1, p2] = edge.vertices();
-            let p1_index = p1.data().node_index;
-            let p2_index = p2.data().node_index;
+            degrees[p1.data().local_node as usize] += 1;
+            degrees[p2.data().local_node as usize] += 1;
+        }
+
+        let mut offsets = Vec::with_capacity(mesh_node_count + 1);
+        let mut total = 0u32;
+        offsets.push(0);
+        for deg in degrees {
+            total += deg;
+            offsets.push(total);
+        }
+
+        let mut write_pos = offsets[..mesh_node_count].to_vec();
+        let mut edges = vec![
+            WalkEdge {
+                target: 0,
+                dist: 0.0
+            };
+            total as usize
+        ];
+        for edge in self.triangulation.undirected_edges() {
+            if !edge.data().data().reachable {
+                continue;
+            }
+            let [p1, p2] = edge.vertices();
+            let u = p1.data().local_node;
+            let v = p2.data().local_node;
             let dist = dist_points_f32(p1.position(), p2.position());
 
-            self.graph.add_edge(p1_index, p2_index, Edge::Walk(dist));
-            self.graph.add_edge(p2_index, p1_index, Edge::Walk(dist));
+            let u_pos = write_pos[u as usize] as usize;
+            edges[u_pos] = WalkEdge { target: v, dist };
+            write_pos[u as usize] += 1;
+
+            let v_pos = write_pos[v as usize] as usize;
+            edges[v_pos] = WalkEdge { target: u, dist };
+            write_pos[v as usize] += 1;
         }
+
+        (offsets, edges)
+    }
+
+    fn build_hub_csr(&self, mesh_node_count: usize) -> (Vec<u32>, Vec<u32>) {
+        if self.pending_hub_edges.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+
+        let mut degrees = vec![0u32; mesh_node_count];
+        for &(src, _) in &self.pending_hub_edges {
+            degrees[src as usize] += 1;
+        }
+
+        let mut offsets = Vec::with_capacity(mesh_node_count + 1);
+        let mut total = 0u32;
+        offsets.push(0);
+        for deg in degrees {
+            total += deg;
+            offsets.push(total);
+        }
+
+        let mut write_pos = offsets[..mesh_node_count].to_vec();
+        let mut targets = vec![0u32; total as usize];
+        for &(src, hub_node) in &self.pending_hub_edges {
+            let pos = write_pos[src as usize] as usize;
+            targets[pos] = hub_node;
+            write_pos[src as usize] += 1;
+        }
+
+        (offsets, targets)
     }
 }
 
@@ -603,14 +635,6 @@ impl PathfinderState {
         Some(())
     }
 
-    fn rollback_partial_map(&mut self, map_name: &str, map_id: usize, map_nodes: Vec<NodeIndex>) {
-        for idx in map_nodes {
-            self.graph.remove_node(idx);
-        }
-        self.map_indices.remove(map_name);
-        self.free_map_ids.push(map_id);
-    }
-
     pub(crate) fn build_single_map(
         &mut self,
         map_name: &str,
@@ -618,7 +642,7 @@ impl PathfinderState {
         geometry: &GGeometry,
         transporter_places: Option<&HashMap<String, u8>>,
     ) -> Option<usize> {
-        // Validate spawn preconditions before allocating a map slot or graph nodes
+        // Validate spawn preconditions before building the map mesh
         let is_zone = map_name.starts_with("zone_");
         if !is_zone && map.spawns.is_empty() {
             return None;
@@ -631,24 +655,21 @@ impl PathfinderState {
             return None;
         }
 
-        let map_id = self.allocate_map_id(map_name);
         let is_bank = map_name.starts_with("bank");
         let wall_paths = build_wall_polygons(geometry);
         let active_transporter_places = transporter_places.or(self.transporter_places.as_ref());
 
-        let mut builder = MapMeshBuilder::new(&mut self.graph, map_id);
-        let Ok(spawns) = builder.populate_walls_and_spawns(wall_paths, &map.spawns) else {
-            let partial_nodes = builder.map_nodes;
-            self.rollback_partial_map(map_name, map_id, partial_nodes);
-            return None;
-        };
+        let mut builder = MapMeshBuilder::new();
+        let spawns = builder
+            .populate_walls_and_spawns(wall_paths, &map.spawns)
+            .ok()?;
 
         // Flood fill before inserting door/transporter points so wall interiors can be rejected
         flood_fill_holes(&mut builder.triangulation, &spawns);
 
-        let spawn_nodes: Vec<NodeIndex> = spawns
+        let spawn_nodes: Vec<u32> = spawns
             .iter()
-            .map(|&s| builder.triangulation.vertex(s).data().node_index)
+            .map(|&s| builder.triangulation.vertex(s).data().local_node)
             .collect();
 
         let (pending_doors, inserted_door_vertices) =
@@ -662,34 +683,28 @@ impl PathfinderState {
             flood_fill_holes(&mut builder.triangulation, &spawns);
         }
 
-        let mut hub_nodes: Vec<NodeIndex> = Vec::new();
+        // Snapshot mesh node count before appending hub nodes so CSR arrays cover 0..mesh_node_count
+        let mesh_node_count = builder.nodes.len();
         let mut outgoing_links: Vec<OutgoingLink> = Vec::new();
 
         // Wire exit hubs after all mesh vertices and reachability flags are finalized
-        builder.wire_door_hubs(pending_doors, &mut hub_nodes, &mut outgoing_links);
+        builder.wire_door_hubs(pending_doors, &mut outgoing_links);
         builder.wire_transporter_hubs(
             map_name,
             transporter_points,
             active_transporter_places,
-            &mut hub_nodes,
             &mut outgoing_links,
         );
 
         // Add leave logic (leaving sends you to spawn 0 on main)
         if map_name == "jail" || map_name == "cyberland" || is_zone {
-            let hub_node = add_exit_hub(
-                builder.graph,
-                &mut hub_nodes,
-                map_id,
-                Point2::new(0.0, 0.0),
-                spawn_nodes.clone(),
-            );
+            let hub_idx = builder.add_exit_hub(Point2::new(0.0, 0.0), spawn_nodes.clone());
             outgoing_links.push(OutgoingLink {
-                hub_node,
+                hub_idx,
                 reach: ExitReach::Anywhere,
                 target_map: "main".to_string(),
                 target_spawn: 0,
-                edge: Edge::Leave(0),
+                kind: PortalKind::Leave(0),
                 exit_cost: LEAVE_COST,
             });
         }
@@ -702,33 +717,39 @@ impl PathfinderState {
         };
 
         if let Some(town_spawn_index) = town_spawn {
-            // Only connect secondary spawns (e.g. door arrival spawns) to town spawn, avoiding 20k+ redundant edges
+            // Only mark secondary spawns (e.g. door arrival spawns) as town sources, avoiding redundant edges
             for &spawn_node_index in spawn_nodes.iter().skip(1) {
                 if spawn_node_index != town_spawn_index {
-                    builder
-                        .graph
-                        .add_edge(spawn_node_index, town_spawn_index, Edge::Town);
+                    builder.nodes[spawn_node_index as usize].is_town_source = true;
                 }
             }
         }
 
-        builder.add_walk_edges();
+        let (walk_offsets, walk_edges) = builder.build_walk_csr(mesh_node_count);
+        let (hub_offsets, hub_targets) = builder.build_hub_csr(mesh_node_count);
         let MapMeshBuilder {
             triangulation,
-            map_nodes,
+            nodes,
+            hubs,
             ..
         } = builder;
 
+        let map_id = self.allocate_map_id(map_name);
         self.maps[map_id] = Some(MapData {
             name: map_name.to_string(),
             is_bank,
             grid: triangulation,
-            nodes: map_nodes,
-            hub_nodes,
+            nodes,
+            walk_offsets,
+            walk_edges,
+            hub_offsets,
+            hub_targets,
+            hubs,
             spawn_nodes,
             town_spawn,
             exits: Vec::new(),
             outgoing_links,
+            cheat_edges: HashMap::with_hasher(FxBuildHasher),
             cheat_segments: Vec::new(),
             cheat_nodes: Vec::new(),
         });
@@ -747,149 +768,95 @@ impl PathfinderState {
     }
 
     fn wire_cheat_path_on_loaded_map(&mut self, map_id: usize, cp: &CheatPath) {
+        let Some(Some(map_data)) = self.maps.get_mut(map_id) else {
+            return;
+        };
+        if !is_walkable_grid(&map_data.grid, cp.x1, cp.y1)
+            || !is_walkable_grid(&map_data.grid, cp.x2, cp.y2)
         {
-            let Some(map_data) = self.map_by_id(map_id) else {
-                return;
-            };
-            if !is_walkable_grid(&map_data.grid, cp.x1, cp.y1)
-                || !is_walkable_grid(&map_data.grid, cp.x2, cp.y2)
-            {
-                return;
-            }
+            return;
         }
 
         let p1 = Point2::new(cp.x1, cp.y1);
         let p2 = Point2::new(cp.x2, cp.y2);
-        let node_a = self.ensure_connected_point_on_map(map_id, p1);
-        let node_b = self.ensure_connected_point_on_map(map_id, p2);
+        let node_a = ensure_connected_point_on_map(map_data, p1);
+        let node_b = ensure_connected_point_on_map(map_data, p2);
 
-        if let Some(Some(map_data)) = self.maps.get_mut(map_id) {
-            map_data.cheat_segments.push([p1, p2]);
-            if !map_data.cheat_nodes.contains(&node_a) {
-                map_data.cheat_nodes.push(node_a);
-            }
-            if !map_data.cheat_nodes.contains(&node_b) {
-                map_data.cheat_nodes.push(node_b);
-            }
+        map_data.cheat_segments.push([p1, p2]);
+        if !map_data.cheat_nodes.contains(&node_a) {
+            map_data.cheat_nodes.push(node_a);
+        }
+        if !map_data.cheat_nodes.contains(&node_b) {
+            map_data.cheat_nodes.push(node_b);
         }
 
         let dist = dist_points_f32(p1, p2);
-
-        self.graph.add_edge(node_a, node_b, Edge::Walk(dist));
-        self.graph.add_edge(node_b, node_a, Edge::Walk(dist));
+        map_data
+            .cheat_edges
+            .entry(node_a)
+            .or_default()
+            .push(WalkEdge {
+                target: node_b,
+                dist,
+            });
+        map_data
+            .cheat_edges
+            .entry(node_b)
+            .or_default()
+            .push(WalkEdge {
+                target: node_a,
+                dist,
+            });
     }
 
     fn unwire_cheat_path_on_loaded_map(&mut self, map_id: usize, cp: &CheatPath) {
+        let Some(Some(map_data)) = self.maps.get_mut(map_id) else {
+            return;
+        };
         let p1 = Point2::new(cp.x1, cp.y1);
         let p2 = Point2::new(cp.x2, cp.y2);
         let key1 = point_key(p1);
         let key2 = point_key(p2);
 
+        let prev_len = map_data.cheat_segments.len();
+        map_data.cheat_segments.retain(|&[a, b]| {
+            !((point_key(a) == key1 && point_key(b) == key2)
+                || (point_key(a) == key2 && point_key(b) == key1))
+        });
+        if map_data.cheat_segments.len() == prev_len {
+            return; // Shortcut was never wired on this map (for example, an unwalkable endpoint)
+        }
+
+        let mut remaining_keys = FxHashSet::default();
+        for &[a, b] in &map_data.cheat_segments {
+            remaining_keys.insert(point_key(a));
+            remaining_keys.insert(point_key(b));
+        }
+
         let mut node_a = None;
         let mut node_b = None;
-        let remaining_keys: FxHashSet<[u32; 2]> = {
-            let Some(Some(map_data)) = self.maps.get_mut(map_id) else {
-                return;
-            };
-            let prev_len = map_data.cheat_segments.len();
-            map_data.cheat_segments.retain(|&[a, b]| {
-                !((point_key(a) == key1 && point_key(b) == key2)
-                    || (point_key(a) == key2 && point_key(b) == key1))
-            });
-            if map_data.cheat_segments.len() == prev_len {
-                return; // Shortcut was never wired on this map (for example, an unwalkable endpoint)
+        for (local, node) in map_data.nodes.iter().enumerate() {
+            if node.is_hub() {
+                continue;
             }
-
-            let mut keys = FxHashSet::default();
-            for &[a, b] in &map_data.cheat_segments {
-                keys.insert(point_key(a));
-                keys.insert(point_key(b));
+            let k = point_key(node.point);
+            if k == key1 {
+                node_a = Some(local as u32);
             }
-            for &idx in &map_data.nodes {
-                let k = point_key(self.graph[idx].point);
-                if k == key1 {
-                    node_a = Some(idx);
-                }
-                if k == key2 {
-                    node_b = Some(idx);
-                }
+            if k == key2 {
+                node_b = Some(local as u32);
             }
-            keys
-        };
+        }
 
         if let (Some(a), Some(b)) = (node_a, node_b) {
-            // Remove only one walk edge per direction so any underlying mesh edge stays intact
-            if let Some(edge_id) = self
-                .graph
-                .edges_connecting(a, b)
-                .find(|e| matches!(e.weight(), Edge::Walk(_)))
-                .map(|e| e.id())
-            {
-                self.graph.remove_edge(edge_id);
-            }
-            if let Some(edge_id) = self
-                .graph
-                .edges_connecting(b, a)
-                .find(|e| matches!(e.weight(), Edge::Walk(_)))
-                .map(|e| e.id())
-            {
-                self.graph.remove_edge(edge_id);
-            }
+            remove_one_cheat_edge(&mut map_data.cheat_edges, a, b);
+            remove_one_cheat_edge(&mut map_data.cheat_edges, b, a);
         }
 
-        if let Some(Some(map_data)) = self.maps.get_mut(map_id) {
-            map_data
-                .cheat_nodes
-                .retain(|&idx| remaining_keys.contains(&point_key(self.graph[idx].point)));
-        }
-    }
-
-    fn ensure_connected_point_on_map(&mut self, map_id: usize, point: Point2<f32>) -> NodeIndex {
-        let key = point_key(point);
-        let anchors: Vec<NodeIndex> = {
-            let map_data = self.map_by_id(map_id).expect("map must be loaded");
-            for &idx in &map_data.nodes {
-                if point_key(self.graph[idx].point) == key {
-                    return idx;
-                }
-            }
-
-            // Connect to the containing CDT cell vertices so the new endpoint joins the local walkable component.
-            match map_data.grid.locate(point) {
-                PositionInTriangulation::OnVertex(v) => {
-                    vec![map_data.grid.vertex(v).data().node_index]
-                }
-                PositionInTriangulation::OnEdge(e) => {
-                    let edge = map_data.grid.directed_edge(e);
-                    vec![edge.from().data().node_index, edge.to().data().node_index]
-                }
-                PositionInTriangulation::OnFace(f) => map_data
-                    .grid
-                    .face(f)
-                    .vertices()
-                    .into_iter()
-                    .map(|v| v.data().node_index)
-                    .collect(),
-                PositionInTriangulation::OutsideOfConvexHull(_)
-                | PositionInTriangulation::NoTriangulation => Vec::new(),
-            }
-        };
-
-        let new_idx = self.graph.add_node(Node {
-            map_id,
-            point,
-            is_hub: false,
-        });
-        if let Some(Some(map_data)) = self.maps.get_mut(map_id) {
-            map_data.nodes.push(new_idx);
-        }
-        for anchor_idx in anchors {
-            let anchor_pos = self.graph[anchor_idx].point;
-            let dist = dist_points_f32(anchor_pos, point);
-            self.graph.add_edge(new_idx, anchor_idx, Edge::Walk(dist));
-            self.graph.add_edge(anchor_idx, new_idx, Edge::Walk(dist));
-        }
-        new_idx
+        let nodes = &map_data.nodes;
+        map_data
+            .cheat_nodes
+            .retain(|&local| remaining_keys.contains(&point_key(nodes[local as usize].point)));
     }
 
     fn connect_outgoing_from(&mut self, from_map_id: usize) {
@@ -901,7 +868,9 @@ impl PathfinderState {
         };
 
         let source_is_bank = self.map_is_bank(from_map_id);
+        let mut new_portals: Vec<(u32, PortalEdge)> = Vec::new();
         let mut new_exits: Vec<MapExit> = Vec::new();
+
         for link in &links {
             let Some(&target_map_id) = self.map_indices.get(&link.target_map) else {
                 continue;
@@ -913,22 +882,35 @@ impl PathfinderState {
                 continue;
             };
 
-            self.graph
-                .add_edge(link.hub_node, dest_node, link.edge.clone());
-            let has_bank_penalty = matches!(link.edge, Edge::Door(_))
+            let has_bank_penalty = matches!(link.kind, PortalKind::Door(_))
                 && !source_is_bank
                 && self.map_is_bank(target_map_id);
+            new_portals.push((
+                link.hub_idx,
+                PortalEdge {
+                    target_map_id,
+                    target_node: dest_node,
+                    kind: link.kind.clone(),
+                    has_bank_penalty,
+                },
+            ));
             new_exits.push(MapExit {
                 reach: link.reach,
                 target_map_id,
                 target_spawn: link.target_spawn,
                 cost: link.exit_cost,
                 has_bank_penalty,
-                key_gate: KeyGate::from_edge(&link.edge),
+                key_gate: KeyGate::from_portal(&link.kind),
             });
         }
 
         if let Some(Some(map_data)) = self.maps.get_mut(from_map_id) {
+            for hub in &mut map_data.hubs {
+                hub.portals.clear();
+            }
+            for (hub_idx, portal) in new_portals {
+                map_data.hubs[hub_idx as usize].portals.push(portal);
+            }
             map_data.exits = new_exits;
         }
     }
@@ -961,21 +943,96 @@ impl PathfinderState {
             let Some(&dest_node) = target_spawns.get(link.target_spawn) else {
                 continue;
             };
-            self.graph
-                .add_edge(link.hub_node, dest_node, link.edge.clone());
             let source_is_bank = self.map_is_bank(from_map_id);
             let has_bank_penalty =
-                matches!(link.edge, Edge::Door(_)) && !source_is_bank && target_is_bank;
+                matches!(link.kind, PortalKind::Door(_)) && !source_is_bank && target_is_bank;
             if let Some(Some(from_map)) = self.maps.get_mut(from_map_id) {
+                from_map.hubs[link.hub_idx as usize]
+                    .portals
+                    .push(PortalEdge {
+                        target_map_id,
+                        target_node: dest_node,
+                        kind: link.kind.clone(),
+                        has_bank_penalty,
+                    });
                 from_map.exits.push(MapExit {
                     reach: link.reach,
                     target_map_id,
                     target_spawn: link.target_spawn,
                     cost: link.exit_cost,
                     has_bank_penalty,
-                    key_gate: KeyGate::from_edge(&link.edge),
+                    key_gate: KeyGate::from_portal(&link.kind),
                 });
             }
         }
     }
+}
+
+fn remove_one_cheat_edge(cheat_edges: &mut FxHashMap<u32, Vec<WalkEdge>>, from: u32, to: u32) {
+    let Some(edges) = cheat_edges.get_mut(&from) else {
+        return;
+    };
+    if let Some(pos) = edges.iter().position(|e| e.target == to) {
+        edges.swap_remove(pos);
+    }
+    if edges.is_empty() {
+        cheat_edges.remove(&from);
+    }
+}
+
+fn ensure_connected_point_on_map(map_data: &mut MapData, point: Point2<f32>) -> u32 {
+    let key = point_key(point);
+    for (local, node) in map_data.nodes.iter().enumerate() {
+        if !node.is_hub() && point_key(node.point) == key {
+            return local as u32;
+        }
+    }
+
+    // Connect to the containing CDT cell vertices so the new endpoint joins the local walkable component.
+    let anchors: Vec<u32> = match map_data.grid.locate(point) {
+        PositionInTriangulation::OnVertex(v) => {
+            vec![map_data.grid.vertex(v).data().local_node]
+        }
+        PositionInTriangulation::OnEdge(e) => {
+            let edge = map_data.grid.directed_edge(e);
+            vec![edge.from().data().local_node, edge.to().data().local_node]
+        }
+        PositionInTriangulation::OnFace(f) => map_data
+            .grid
+            .face(f)
+            .vertices()
+            .into_iter()
+            .map(|v| v.data().local_node)
+            .collect(),
+        PositionInTriangulation::OutsideOfConvexHull(_)
+        | PositionInTriangulation::NoTriangulation => Vec::new(),
+    };
+
+    let new_local = map_data.nodes.len() as u32;
+    map_data.nodes.push(MapNode {
+        point,
+        hub_idx: NO_HUB,
+        is_town_source: false,
+    });
+    for anchor_local in anchors {
+        let anchor_pos = map_data.nodes[anchor_local as usize].point;
+        let dist = dist_points_f32(anchor_pos, point);
+        map_data
+            .cheat_edges
+            .entry(new_local)
+            .or_default()
+            .push(WalkEdge {
+                target: anchor_local,
+                dist,
+            });
+        map_data
+            .cheat_edges
+            .entry(anchor_local)
+            .or_default()
+            .push(WalkEdge {
+                target: new_local,
+                dist,
+            });
+    }
+    new_local
 }

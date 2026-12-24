@@ -1,10 +1,10 @@
-use petgraph::stable_graph::{NodeIndex, StableGraph};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::{ConstrainedDelaunayTriangulation, HasPosition, HierarchyHintGenerator, Point2};
 use std::collections::HashMap;
-use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{LazyLock, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::geometry::dist_points_f32;
+use crate::pathfinding::AstarScratch;
 
 pub(crate) const DEFAULT_SPEED: f32 = 50.0;
 pub(crate) const DOOR_COST: f32 = 0.812;
@@ -13,6 +13,25 @@ pub(crate) const LEAVE_COST: f32 = 0.812;
 pub(crate) const TRANSPORT_COST: f32 = 3.2;
 pub(crate) const TOWN_WARP_COST: f32 = 3.812;
 pub(crate) const BANK_PENALTY: f32 = 120.0; // Discourage routing through bank maps unless start or goal is a bank
+
+pub(crate) const NO_HUB: u32 = u32::MAX;
+
+/// Opaque handle identifying a graph node on a prepared map.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NodeId {
+    pub(crate) map_id: u32,
+    pub(crate) local: u32,
+}
+
+impl NodeId {
+    #[inline]
+    pub(crate) const fn new(map_id: usize, local: u32) -> Self {
+        Self {
+            map_id: map_id as u32,
+            local,
+        }
+    }
+}
 
 #[inline]
 pub(crate) fn point_key(point: Point2<f32>) -> [u32; 2] {
@@ -44,7 +63,7 @@ impl<'a> MapPoint<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CdtVertex {
     pub(crate) point: Point2<f32>,
-    pub(crate) node_index: NodeIndex,
+    pub(crate) local_node: u32,
 }
 
 impl HasPosition for CdtVertex {
@@ -64,22 +83,46 @@ pub(crate) struct EdgeData {
     pub(crate) reachable: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Node {
-    pub(crate) map_id: usize,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MapNode {
     pub(crate) point: Point2<f32>,
-    pub(crate) is_hub: bool,
+    pub(crate) hub_idx: u32,
+    pub(crate) is_town_source: bool,
+}
+
+impl MapNode {
+    #[inline]
+    pub(crate) const fn is_hub(self) -> bool {
+        self.hub_idx != NO_HUB
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WalkEdge {
+    pub(crate) target: u32,
+    pub(crate) dist: f32,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Edge {
-    Walk(f32),
-    Hub,
-    Town,
+pub(crate) enum PortalKind {
     Door(u8),
     Transport(u8),
-    Enter(Box<(u8, Option<String>)>),
+    Enter { spawn: u8, key: Option<String> },
     Leave(u8),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PortalEdge {
+    pub(crate) target_map_id: usize,
+    pub(crate) target_node: u32,
+    pub(crate) kind: PortalKind,
+    pub(crate) has_bank_penalty: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ExitHub {
+    pub(crate) node: u32,
+    pub(crate) portals: Vec<PortalEdge>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,9 +190,9 @@ pub(crate) enum KeyGate {
 }
 
 impl KeyGate {
-    pub(crate) fn from_edge(edge: &Edge) -> Self {
-        match edge {
-            Edge::Enter(data) => Self::Required(data.1.clone()),
+    pub(crate) fn from_portal(kind: &PortalKind) -> Self {
+        match kind {
+            PortalKind::Enter { key, .. } => Self::Required(key.clone()),
             _ => Self::Unlocked,
         }
     }
@@ -176,11 +219,11 @@ pub(crate) struct MapExit {
 
 #[derive(Clone, Debug)]
 pub(crate) struct OutgoingLink {
-    pub(crate) hub_node: NodeIndex,
+    pub(crate) hub_idx: u32,
     pub(crate) reach: ExitReach,
     pub(crate) target_map: String,
     pub(crate) target_spawn: usize,
-    pub(crate) edge: Edge,
+    pub(crate) kind: PortalKind,
     pub(crate) exit_cost: f32,
 }
 
@@ -188,34 +231,71 @@ pub(crate) struct MapData {
     pub(crate) name: String,
     pub(crate) is_bank: bool,
     pub(crate) grid: Cdt,
-    pub(crate) nodes: Vec<NodeIndex>,
-    pub(crate) hub_nodes: Vec<NodeIndex>,
-    pub(crate) spawn_nodes: Vec<NodeIndex>,
-    pub(crate) town_spawn: Option<NodeIndex>,
+    pub(crate) nodes: Vec<MapNode>,
+    pub(crate) walk_offsets: Vec<u32>,
+    pub(crate) walk_edges: Vec<WalkEdge>,
+    pub(crate) hub_offsets: Vec<u32>,
+    pub(crate) hub_targets: Vec<u32>,
+    pub(crate) hubs: Vec<ExitHub>,
+    pub(crate) spawn_nodes: Vec<u32>,
+    pub(crate) town_spawn: Option<u32>,
     pub(crate) exits: Vec<MapExit>,
     pub(crate) outgoing_links: Vec<OutgoingLink>,
+    pub(crate) cheat_edges: FxHashMap<u32, Vec<WalkEdge>>,
     pub(crate) cheat_segments: Vec<[Point2<f32>; 2]>,
-    pub(crate) cheat_nodes: Vec<NodeIndex>,
+    pub(crate) cheat_nodes: Vec<u32>,
+}
+
+impl MapData {
+    #[inline]
+    pub(crate) fn walk_edges_of(&self, local: u32) -> &[WalkEdge] {
+        let idx = local as usize;
+        if idx + 1 >= self.walk_offsets.len() {
+            return &[];
+        }
+        let start = self.walk_offsets[idx] as usize;
+        let end = self.walk_offsets[idx + 1] as usize;
+        &self.walk_edges[start..end]
+    }
+
+    #[inline]
+    pub(crate) fn hub_targets_of(&self, local: u32) -> &[u32] {
+        let idx = local as usize;
+        if idx + 1 >= self.hub_offsets.len() {
+            return &[];
+        }
+        let start = self.hub_offsets[idx] as usize;
+        let end = self.hub_offsets[idx + 1] as usize;
+        &self.hub_targets[start..end]
+    }
+
+    #[inline]
+    pub(crate) fn cheat_edges_of(&self, local: u32) -> &[WalkEdge] {
+        if self.cheat_edges.is_empty() {
+            return &[];
+        }
+        self.cheat_edges.get(&local).map_or(&[], Vec::as_slice)
+    }
 }
 
 pub(crate) struct PathfinderState {
-    pub(crate) graph: StableGraph<Node, Edge>,
     pub(crate) maps: Vec<Option<MapData>>,
     pub(crate) map_indices: FxHashMap<String, usize>,
     pub(crate) free_map_ids: Vec<usize>,
     pub(crate) cheat_paths: Vec<CheatPath>,
     pub(crate) transporter_places: Option<HashMap<String, u8>>,
+    pub(crate) astar_scratch: Mutex<AstarScratch>,
 }
 
 impl PathfinderState {
     pub(crate) fn new() -> Self {
         Self {
-            graph: StableGraph::new(),
             maps: Vec::new(),
             map_indices: HashMap::with_hasher(FxBuildHasher),
             free_map_ids: Vec::new(),
             cheat_paths: Vec::new(),
             transporter_places: None,
+            astar_scratch: Mutex::new(AstarScratch::default()),
         }
     }
 
@@ -225,11 +305,13 @@ impl PathfinderState {
     }
 
     pub(crate) fn reset_maps(&mut self) {
-        self.graph = StableGraph::new();
         self.maps.clear();
         self.map_indices.clear();
         self.free_map_ids.clear();
         self.transporter_places = None;
+        if let Ok(scratch) = self.astar_scratch.get_mut() {
+            scratch.clear_and_shrink();
+        }
     }
 
     pub(crate) fn map_by_id(&self, map_id: usize) -> Option<&MapData> {
@@ -270,18 +352,17 @@ impl PathfinderState {
             return;
         };
 
-        if let Some(removed) = self.maps.get_mut(map_id).and_then(Option::take) {
-            for node_idx in removed.nodes {
-                self.graph.remove_node(node_idx);
-            }
-            for hub_idx in removed.hub_nodes {
-                self.graph.remove_node(hub_idx);
-            }
+        // Dropping MapData frees the map's nodes, edges, hubs, and triangulation directly
+        if let Some(slot) = self.maps.get_mut(map_id) {
+            *slot = None;
         }
         self.free_map_ids.push(map_id);
 
         for map_data in self.maps.iter_mut().flatten() {
             map_data.exits.retain(|exit| exit.target_map_id != map_id);
+            for hub in &mut map_data.hubs {
+                hub.portals.retain(|portal| portal.target_map_id != map_id);
+            }
         }
     }
 }
