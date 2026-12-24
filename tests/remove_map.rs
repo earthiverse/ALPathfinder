@@ -593,3 +593,101 @@ fn test_transporter_hub_blocks_local_walk_shortcut() {
     assert_eq!(transport_path[0].map, "winterland");
     assert_eq!(transport_path[0].method, PathMethod::Transport);
 }
+
+#[test]
+fn test_removed_map_slot_reuse_does_not_leak_portals() {
+    let mut g = GData::default();
+
+    g.maps.insert(
+        "hub".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+            doors: vec![GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "old_dest".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: false,
+                key: None,
+            }],
+            ..Default::default()
+        },
+    );
+    g.geometry.insert("hub".to_string(), GGeometry::default());
+
+    for name in ["old_dest", "new_dest"] {
+        g.maps.insert(
+            name.to_string(),
+            GMap {
+                spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+                ..Default::default()
+            },
+        );
+        g.geometry.insert(name.to_string(), GGeometry::default());
+    }
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "hub").expect("prepare hub");
+    pf.prepare_map(&g, "old_dest").expect("prepare old_dest");
+    assert!(
+        pf.get_path_nodes("hub", 0.0, 0.0, "old_dest", 0.0, 0.0, None)
+            .is_some()
+    );
+
+    // Removing old_dest frees its map slot; loading new_dest reuses that slot without inheriting old portals
+    pf.remove_map("old_dest");
+    pf.prepare_map(&g, "new_dest").expect("prepare new_dest");
+    assert_eq!(
+        pf.get_path_nodes("hub", 0.0, 0.0, "new_dest", 0.0, 0.0, None),
+        None
+    );
+    assert_eq!(
+        pf.get_path_nodes("hub", 0.0, 0.0, "old_dest", 0.0, 0.0, None),
+        None
+    );
+}
+
+#[test]
+fn test_concurrent_path_queries_share_pathfinder_safely() {
+    let mut g = GData::default();
+    g.maps.insert(
+        "main".to_string(),
+        GMap {
+            spawns: vec![
+                [-200.0, -200.0],
+                [200.0, -200.0],
+                [200.0, 200.0],
+                [-200.0, 200.0],
+            ]
+            .into_boxed_slice(),
+            ..Default::default()
+        },
+    );
+    g.geometry.insert(
+        "main".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[0, -100, 100]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_map(&g, "main").expect("prepare main");
+
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..25 {
+                    let path = pf
+                        .get_path_nodes("main", -100.0, 0.0, "main", 100.0, 0.0, None)
+                        .expect("Expected path around center wall");
+                    let last = path.last().unwrap();
+                    assert_eq!((last.x, last.y), (100.0, 0.0));
+                }
+            });
+        }
+    });
+}
