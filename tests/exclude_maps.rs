@@ -1,99 +1,39 @@
-use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
-use alpathfinder::{PathOptions, Pathfinder};
+mod common;
+
+use alpathfinder::PathOptions;
+use common::{WorldBuilder, door};
 
 #[test]
 fn test_exclude_maps_reroutes_around_shorter_path() {
-    let mut g = GData::default();
-
-    let start_map = GMap {
-        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
-        doors: vec![
-            GDoor {
-                x: 0.0,
-                y: 0.0,
-                width: 10.0,
-                height: 10.0,
-                map_to: "long_map".to_string(),
-                spawn_to: 0,
-                spawn_from: 0,
-                requires_key: false,
-                key: None,
-            },
-            GDoor {
-                x: 0.0,
-                y: 0.0,
-                width: 10.0,
-                height: 10.0,
-                map_to: "short_map".to_string(),
-                spawn_to: 0,
-                spawn_from: 0,
-                requires_key: false,
-                key: None,
-            },
-        ],
-        ..Default::default()
-    };
-    g.maps.insert("start_map".to_string(), start_map);
-    g.geometry
-        .insert("start_map".to_string(), GGeometry::default());
-
-    // Long walk: 1000 units
-    let long_map = GMap {
-        spawns: vec![[0.0, 0.0], [1000.0, 0.0]].into_boxed_slice(),
-        doors: vec![GDoor {
-            x: 1000.0,
-            y: 0.0,
-            width: 10.0,
-            height: 10.0,
-            map_to: "finish_map".to_string(),
-            spawn_to: 0,
-            spawn_from: 1,
-            requires_key: false,
-            key: None,
-        }],
-        ..Default::default()
-    };
-    g.maps.insert("long_map".to_string(), long_map);
-    g.geometry
-        .insert("long_map".to_string(), GGeometry::default());
-
-    // Short walk: 20 units
-    let short_map = GMap {
-        spawns: vec![[0.0, 0.0], [20.0, 0.0]].into_boxed_slice(),
-        doors: vec![GDoor {
-            x: 20.0,
-            y: 0.0,
-            width: 10.0,
-            height: 10.0,
-            map_to: "finish_map".to_string(),
-            spawn_to: 0,
-            spawn_from: 1,
-            requires_key: false,
-            key: None,
-        }],
-        ..Default::default()
-    };
-    g.maps.insert("short_map".to_string(), short_map);
-    g.geometry
-        .insert("short_map".to_string(), GGeometry::default());
-
-    let finish_map = GMap {
-        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("finish_map".to_string(), finish_map);
-    g.geometry
-        .insert("finish_map".to_string(), GGeometry::default());
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "start_map")
-        .expect("Failed to prepare start_map");
-    pf.prepare_map(&g, "long_map")
-        .expect("Failed to prepare long_map");
-    pf.prepare_map(&g, "short_map")
-        .expect("Failed to prepare short_map");
-    pf.prepare_map(&g, "finish_map")
-        .expect("Failed to prepare finish_map");
+    let pf = WorldBuilder::new()
+        .map_with_doors(
+            "start_map",
+            &[[0.0, 0.0]],
+            &[],
+            &[],
+            vec![
+                door([0.0, 0.0], [10.0, 10.0], "long_map", 0, 0),
+                door([0.0, 0.0], [10.0, 10.0], "short_map", 0, 0),
+            ],
+        )
+        // Long walk: 1000 units
+        .map_with_doors(
+            "long_map",
+            &[[0.0, 0.0], [1000.0, 0.0]],
+            &[],
+            &[],
+            vec![door([1000.0, 0.0], [10.0, 10.0], "finish_map", 0, 1)],
+        )
+        // Short walk: 20 units
+        .map_with_doors(
+            "short_map",
+            &[[0.0, 0.0], [20.0, 0.0]],
+            &[],
+            &[],
+            vec![door([20.0, 0.0], [10.0, 10.0], "finish_map", 0, 1)],
+        )
+        .open_map("finish_map", &[[0.0, 0.0]])
+        .prepare();
 
     let unrestricted_path = pf
         .get_path_nodes(

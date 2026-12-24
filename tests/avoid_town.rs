@@ -1,26 +1,17 @@
-use alpathfinder::g::{GData, GGeometry, GMap};
-use alpathfinder::{PathMethod, PathOptions, Pathfinder};
+mod common;
+
+use alpathfinder::{PathMethod, PathOptions};
+use common::single_map_pathfinder;
 
 #[test]
 fn test_avoid_town_option() {
-    let mut g = GData::default();
-
     // Spawn 0 is town spawn at (0, 0), Spawn 1 is far away at (1000, 1000)
-    let map = GMap {
-        spawns: vec![[0.0, 0.0], [1000.0, 1000.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("town_map".to_string(), map);
-
-    let geom = GGeometry {
-        x_lines: Some(vec![[2000, -2000, 2000]]),
-        ..Default::default()
-    };
-    g.geometry.insert("town_map".to_string(), geom);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "town_map")
-        .expect("Failed to prepare town_map");
+    let pf = single_map_pathfinder(
+        "town_map",
+        &[[0.0, 0.0], [1000.0, 1000.0]],
+        &[[2000, -2000, 2000]],
+        &[],
+    );
 
     // Case 1: Without avoidTown (default false), town warp should be chosen
     let path_with_town = pf
@@ -73,30 +64,18 @@ fn test_avoid_town_option() {
 
 #[test]
 fn test_avoid_town_blocks_graph_town_edges() {
-    let mut g = GData::default();
-
-    let map = GMap {
-        spawns: vec![
+    // Blocks the straight line from (1000, 1000) to (5, 0), forcing graph search around y < -3
+    let pf = single_map_pathfinder(
+        "avoid_wall_map",
+        &[
             [0.0, 0.0],
             [1000.0, 1000.0],
             [1000.0, -500.0],
             [0.0, -500.0],
-        ]
-        .into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("avoid_wall_map".to_string(), map);
-
-    // Blocks the straight line from (1000, 1000) to (5, 0), forcing graph search around y < -3
-    let geom = GGeometry {
-        x_lines: Some(vec![[500, 0, 1100]]),
-        ..Default::default()
-    };
-    g.geometry.insert("avoid_wall_map".to_string(), geom);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "avoid_wall_map")
-        .expect("Failed to prepare avoid_wall_map");
+        ],
+        &[[500, 0, 1100]],
+        &[],
+    );
 
     assert!(
         !pf.can_walk_path("avoid_wall_map", 1000.0, 1000.0, 5.0, 0.0),
@@ -154,23 +133,12 @@ fn test_avoid_town_blocks_graph_town_edges() {
 
 #[test]
 fn test_zone_maps_disallow_town_warp() {
-    let mut g = GData::default();
-
-    let map = GMap {
-        spawns: vec![[0.0, 0.0], [1000.0, 1000.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("zone_cave".to_string(), map);
-
-    let geom = GGeometry {
-        x_lines: Some(vec![[2000, -2000, 2000]]),
-        ..Default::default()
-    };
-    g.geometry.insert("zone_cave".to_string(), geom);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "zone_cave")
-        .expect("Failed to prepare zone_cave");
+    let pf = single_map_pathfinder(
+        "zone_cave",
+        &[[0.0, 0.0], [1000.0, 1000.0]],
+        &[[2000, -2000, 2000]],
+        &[],
+    );
 
     // Even without avoidTown, maps starting with "zone_" never allow town warp
     let path = pf

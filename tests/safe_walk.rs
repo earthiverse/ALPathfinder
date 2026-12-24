@@ -1,31 +1,18 @@
-use alpathfinder::g::{GData, GGeometry, GMap};
+mod common;
+
 use alpathfinder::{Pathfinder, SafeWalkPoint};
+use common::{WorldBuilder, single_map_pathfinder};
 
 #[test]
 fn test_safe_walk_suite() {
-    // 1. Map with a wall at x = 50
-    let mut g = GData::default();
-    let map_data = GMap {
-        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), map_data);
-
     // Wall at x = 50, from y = -100 to 100 (unwalkable x: [41, 59], y: [-103, 108])
-    let geom_data = GGeometry {
-        x_lines: Some(vec![[50, -100, 100]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom_data);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
+    let pf = single_map_pathfinder("main", &[[0.0, 0.0]], &[[50, -100, 100]], &[]);
 
     assert!(pf.is_walkable("main", 0.0, 0.0));
     assert!(pf.is_walkable("main", 30.0, 0.0));
     assert!(!pf.is_walkable("main", 50.0, 0.0));
 
-    // A. Unobstructed walk to a point before the wall
+    // Unobstructed walk to a point before the wall
     let result_unobstructed = pf.get_safe_walk_node("main", 0.0, 0.0, 30.0, 0.0);
     assert_eq!(
         result_unobstructed,
@@ -36,8 +23,7 @@ fn test_safe_walk_suite() {
         })
     );
 
-    // B. Walk towards destination beyond the wall at (100, 0)
-    // Should stop right in front of the wall boundary (x <= 41.0)
+    // Walk towards destination beyond the wall at (100, 0) stops right in front of the wall
     let result_blocked = pf.get_safe_walk_node("main", 0.0, 0.0, 100.0, 0.0);
     assert!(result_blocked.is_some());
     let pt = result_blocked.unwrap();
@@ -47,16 +33,13 @@ fn test_safe_walk_suite() {
     assert!(pt.x > 38.0);
     assert!(pf.is_walkable("main", pt.x, pt.y));
 
-    // C. Starting inside an unwalkable wall (including fractional margin) returns None
-    let result_inside = pf.get_safe_walk_node("main", 50.0, 0.0, 100.0, 0.0);
-    assert_eq!(result_inside, None);
-    let result_fractional_inside = pf.get_safe_walk_node("main", 41.5, 0.0, 0.0, 0.0);
-    assert_eq!(result_fractional_inside, None);
+    // Starting inside an unwalkable wall (including fractional margin) returns None
+    assert_eq!(pf.get_safe_walk_node("main", 50.0, 0.0, 100.0, 0.0), None);
+    assert_eq!(pf.get_safe_walk_node("main", 41.5, 0.0, 0.0, 0.0), None);
 
-    // D. Same start and destination point returns the start point
-    let result_same = pf.get_safe_walk_node("main", 10.0, 0.0, 10.0, 0.0);
+    // Same start and destination point returns the start point
     assert_eq!(
-        result_same,
+        pf.get_safe_walk_node("main", 10.0, 0.0, 10.0, 0.0),
         Some(SafeWalkPoint {
             map: "main".to_string(),
             x: 10.0,
@@ -64,27 +47,16 @@ fn test_safe_walk_suite() {
         })
     );
 
-    // 2. With cheat path across the wall
-    let mut g = GData::default();
-    let map_data = GMap {
-        spawns: vec![[0.0, 0.0], [100.0, 0.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), map_data);
-
-    let geom_data = GGeometry {
-        x_lines: Some(vec![[50, -100, 100]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom_data);
-
+    // With cheat path across the wall
+    let g = WorldBuilder::new()
+        .wall_map("main", &[[0.0, 0.0], [100.0, 0.0]], &[[50, -100, 100]], &[])
+        .build();
     let mut pf = Pathfinder::new();
     pf.add_cheat_path("main", 0.0, 0.0, 100.0, 0.0);
     pf.prepare_map(&g, "main").expect("prepare main");
 
-    let result_cheat = pf.get_safe_walk_node("main", 0.0, 0.0, 100.0, 0.0);
     assert_eq!(
-        result_cheat,
+        pf.get_safe_walk_node("main", 0.0, 0.0, 100.0, 0.0),
         Some(SafeWalkPoint {
             map: "main".to_string(),
             x: 100.0,
@@ -95,16 +67,7 @@ fn test_safe_walk_suite() {
 
 #[test]
 fn test_stops_at_convex_hull_boundary() {
-    let mut g = GData::default();
-    let map_data = GMap {
-        spawns: vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), map_data);
-    g.geometry.insert("main".to_string(), GGeometry::default());
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
+    let pf = single_map_pathfinder("main", &[[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]], &[], &[]);
 
     let horizontal = pf
         .get_safe_walk_node("main", 10.0, 10.0, 200.0, 10.0)
@@ -123,22 +86,12 @@ fn test_stops_at_convex_hull_boundary() {
 
 #[test]
 fn test_stops_at_diagonal_wall_hit() {
-    let mut g = GData::default();
-    let map_data = GMap {
-        spawns: vec![[0.0, -100.0], [100.0, -100.0], [0.0, 100.0], [100.0, 100.0]]
-            .into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), map_data);
-
-    let geom_data = GGeometry {
-        x_lines: Some(vec![[50, -100, 100]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom_data);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
+    let pf = single_map_pathfinder(
+        "main",
+        &[[0.0, -100.0], [100.0, -100.0], [0.0, 100.0], [100.0, 100.0]],
+        &[[50, -100, 100]],
+        &[],
+    );
 
     let left_hit = pf
         .get_safe_walk_node("main", 3.7, -11.3, 97.3, 61.9)
@@ -159,22 +112,13 @@ fn test_stops_at_diagonal_wall_hit() {
 
 #[test]
 fn test_stops_at_wall_corner_entry() {
-    let mut g = GData::default();
-    let map_data = GMap {
-        spawns: vec![[0.0, 50.0], [100.0, 50.0], [0.0, -150.0], [100.0, -150.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), map_data);
-
     // Wall at x = 50, from y = -100 to -40 (bottom-left corner at (41, -32))
-    let geom_data = GGeometry {
-        x_lines: Some(vec![[50, -100, -40]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom_data);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
+    let pf = single_map_pathfinder(
+        "main",
+        &[[0.0, 50.0], [100.0, 50.0], [0.0, -150.0], [100.0, -150.0]],
+        &[[50, -100, -40]],
+        &[],
+    );
 
     assert_eq!(
         pf.get_safe_walk_node("main", 1.0, 8.0, 82.0, -73.0),
@@ -204,22 +148,13 @@ fn test_stops_at_wall_corner_entry() {
 
 #[test]
 fn test_grazes_wall_edge_without_stopping() {
-    let mut g = GData::default();
-    let map_data = GMap {
-        spawns: vec![[0.0, 0.0], [100.0, 0.0], [0.0, -150.0], [100.0, -150.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), map_data);
-
     // Wall at x = 50, from y = -100 to -40 (bottom-left corner at (41, -32))
-    let geom_data = GGeometry {
-        x_lines: Some(vec![[50, -100, -40]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom_data);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
+    let pf = single_map_pathfinder(
+        "main",
+        &[[0.0, 0.0], [100.0, 0.0], [0.0, -150.0], [100.0, -150.0]],
+        &[[50, -100, -40]],
+        &[],
+    );
 
     assert_eq!(
         pf.get_safe_walk_node("main", 0.0, -32.0, 100.0, -32.0),

@@ -1,38 +1,14 @@
+mod common;
+
 use alpathfinder::Pathfinder;
-use alpathfinder::g::{GData, GGeometry, GMap};
+use common::{WorldBuilder, single_map_pathfinder};
 
 #[test]
 fn test_find_closest_node_partitioning_and_walls() {
-    let mut g = GData::default();
-
-    let main_map = GMap {
-        spawns: vec![[0.0, 0.0], [100.0, 0.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), main_map);
-
-    let hw_map = GMap {
-        spawns: vec![[500.0, 500.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("halloween".to_string(), hw_map);
-
-    // Wall at x = 50, separating (0, 0) from (100, 0)
-    let geom = GGeometry {
-        x_lines: Some(vec![[50, -100, 100]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom);
-
-    let hw_geom = GGeometry {
-        x_lines: Some(vec![[600, 400, 600]]),
-        ..Default::default()
-    };
-    g.geometry.insert("halloween".to_string(), hw_geom);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
-    pf.prepare_map(&g, "halloween").expect("prepare halloween");
+    let pf = WorldBuilder::new()
+        .wall_map("main", &[[0.0, 0.0], [100.0, 0.0]], &[[50, -100, 100]], &[])
+        .wall_map("halloween", &[[500.0, 500.0]], &[[600, 400, 600]], &[])
+        .prepare();
 
     // Querying "halloween" finds a reachable node on "halloween"
     let hw_node = pf.get_closest_node("halloween", 500.0, 500.0);
@@ -48,16 +24,12 @@ fn test_find_closest_node_partitioning_and_walls() {
 
 #[test]
 fn test_finds_closer_vertex_outside_triangle() {
-    let mut g = GData::default();
-    let main_map = GMap {
-        spawns: vec![[0.0, 0.0], [100.0, 0.0], [50.0, 200.0], [50.0, -40.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), main_map);
-    g.geometry.insert("main".to_string(), GGeometry::default());
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
+    let pf = single_map_pathfinder(
+        "main",
+        &[[0.0, 0.0], [100.0, 0.0], [50.0, 200.0], [50.0, -40.0]],
+        &[],
+        &[],
+    );
 
     let closer = pf.get_closest_node("main", 50.0, -40.0);
     let corner = pf.get_closest_node("main", 0.0, 0.0);
@@ -70,21 +42,7 @@ fn test_finds_closer_vertex_outside_triangle() {
 
 #[test]
 fn test_ignores_closer_node_behind_wall() {
-    let mut g = GData::default();
-    let main_map = GMap {
-        spawns: vec![[0.0, 0.0], [65.0, 0.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), main_map);
-
-    let geom = GGeometry {
-        x_lines: Some(vec![[50, -100, 100]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
+    let pf = single_map_pathfinder("main", &[[0.0, 0.0], [65.0, 0.0]], &[[50, -100, 100]], &[]);
 
     let left_spawn = pf.get_closest_node("main", 0.0, 0.0);
     let right_spawn = pf.get_closest_node("main", 65.0, 0.0);
@@ -97,19 +55,14 @@ fn test_ignores_closer_node_behind_wall() {
 
 #[test]
 fn test_finds_closer_cheat_path_node() {
-    let mut g = GData::default();
-    let main_map = GMap {
-        spawns: vec![[0.0, 0.0], [200.0, 0.0], [0.0, 200.0], [200.0, 200.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), main_map);
-
-    let geom = GGeometry {
-        x_lines: Some(vec![[100, -50, 250]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom);
-
+    let g = WorldBuilder::new()
+        .wall_map(
+            "main",
+            &[[0.0, 0.0], [200.0, 0.0], [0.0, 200.0], [200.0, 200.0]],
+            &[[100, -50, 250]],
+            &[],
+        )
+        .build();
     let mut pf = Pathfinder::new();
     pf.add_cheat_path("main", 50.0, 100.0, 150.0, 100.0);
     pf.prepare_map(&g, "main").expect("prepare main");
@@ -125,21 +78,12 @@ fn test_finds_closer_cheat_path_node() {
 
 #[test]
 fn test_returns_none_for_unwalkable_point() {
-    let mut g = GData::default();
-    let main_map = GMap {
-        spawns: vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), main_map);
-
-    let geom = GGeometry {
-        x_lines: Some(vec![[50, -100, 100]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
+    let pf = single_map_pathfinder(
+        "main",
+        &[[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]],
+        &[[50, -100, 100]],
+        &[],
+    );
 
     assert_eq!(pf.get_closest_node("main", 50.0, 0.0), None);
     assert_eq!(pf.get_closest_node("main", -500.0, -500.0), None);
@@ -148,23 +92,13 @@ fn test_returns_none_for_unwalkable_point() {
 
 #[test]
 fn test_hollow_obstacle_vertex_returns_none() {
-    let mut g = GData::default();
-    let main_map = GMap {
-        spawns: vec![[0.0, 0.0]].into_boxed_slice(),
-        ..Default::default()
-    };
-    g.maps.insert("main".to_string(), main_map);
-
     // Closed four-wall obstacle forms an unreachable inner cavity with corners at (113..135, -304..-299).
-    let geom = GGeometry {
-        x_lines: Some(vec![[104, -312, -296], [144, -312, -296]]),
-        y_lines: Some(vec![[-312, 104, 144], [-296, 104, 144]]),
-        ..Default::default()
-    };
-    g.geometry.insert("main".to_string(), geom);
-
-    let mut pf = Pathfinder::new();
-    pf.prepare_map(&g, "main").expect("prepare main");
+    let pf = single_map_pathfinder(
+        "main",
+        &[[0.0, 0.0]],
+        &[[104, -312, -296], [144, -312, -296]],
+        &[[-312, 104, 144], [-296, 104, 144]],
+    );
 
     assert!(pf.get_closest_node("main", 95.0, -315.0).is_some());
     assert_eq!(pf.get_closest_node("main", 113.0, -304.0), None);
