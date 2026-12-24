@@ -1,6 +1,6 @@
 use alpathfinder::g::{GData, GDoor, GGeometry, GMap, GMapNpc, GNpc};
 use alpathfinder::{
-    Pathfinder, add_cheat_path, can_walk_path, clear, get_closest_node, get_path_nodes,
+    PathMethod, Pathfinder, add_cheat_path, can_walk_path, clear, get_closest_node, get_path_nodes,
     get_safe_walk_node, is_walkable, prepare_map, remove_map,
 };
 use std::collections::HashMap;
@@ -44,7 +44,7 @@ fn test_zone_map_leave_transition() {
 
     assert!(
         path.iter()
-            .any(|node| node.method == "leave" && node.spawn == Some(0)),
+            .any(|node| node.method == PathMethod::Leave && node.spawn == Some(0)),
         "Expected path from zone_ to main to use leave to spawn 0"
     );
     let last = path.last().unwrap();
@@ -373,7 +373,11 @@ fn test_reload_keeps_cached_transporter_places() {
     let initial_path = pf
         .get_path_nodes("main", 0.0, 0.0, "winterland", 10.0, 20.0, None)
         .expect("Expected transporter route after prepare_data");
-    assert!(initial_path.iter().any(|node| node.method == "transport"));
+    assert!(
+        initial_path
+            .iter()
+            .any(|node| node.method == PathMethod::Transport)
+    );
 
     // Reload main alone without NPC definitions to verify cached transporter destinations persist.
     let main_only_g = build_main_with_transporter();
@@ -383,7 +387,11 @@ fn test_reload_keeps_cached_transporter_places() {
     let reloaded_path = pf
         .get_path_nodes("main", 0.0, 0.0, "winterland", 10.0, 20.0, None)
         .expect("Expected transporter route after reloading main without npcs");
-    assert!(reloaded_path.iter().any(|node| node.method == "transport"));
+    assert!(
+        reloaded_path
+            .iter()
+            .any(|node| node.method == PathMethod::Transport)
+    );
     let last = reloaded_path.last().unwrap();
     assert_eq!(
         (last.map.as_str(), last.x, last.y),
@@ -447,7 +455,7 @@ fn test_zone_leave_skips_walk_to_spawn() {
         .get_path_nodes("zone_cave_1", 200.0, 150.0, "main", 10.0, 20.0, None)
         .expect("Expected zone leave path");
     assert_eq!(leave_path.len(), 1);
-    assert_eq!(leave_path[0].method, "leave");
+    assert_eq!(leave_path[0].method, PathMethod::Leave);
     assert_eq!(leave_path[0].map, "main");
 }
 
@@ -500,7 +508,7 @@ fn test_door_start_omits_zero_length_move() {
         .get_path_nodes("main", 10.0, 20.0, "cave", 0.0, 0.0, None)
         .expect("Expected direct door transition");
     assert_eq!(on_door_path.len(), 1);
-    assert_eq!(on_door_path[0].method, "door");
+    assert_eq!(on_door_path[0].method, PathMethod::Door);
     assert_eq!(on_door_path[0].map, "cave");
 
     // Starting away from the door still walks into door range before entering
@@ -509,9 +517,9 @@ fn test_door_start_omits_zero_length_move() {
         .expect("Expected walk then door transition");
     assert_eq!(walk_to_door_path.len(), 2);
     assert_eq!(walk_to_door_path[0].map, "main");
-    assert_eq!(walk_to_door_path[0].method, "move");
+    assert_eq!(walk_to_door_path[0].method, PathMethod::Move);
     assert_eq!(walk_to_door_path[1].map, "cave");
-    assert_eq!(walk_to_door_path[1].method, "door");
+    assert_eq!(walk_to_door_path[1].method, PathMethod::Door);
 }
 
 #[test]
@@ -583,5 +591,5 @@ fn test_transporter_hub_blocks_local_walk_shortcut() {
         .expect("Expected cross-map path through transporter hub");
     assert_eq!(transport_path.len(), 1);
     assert_eq!(transport_path[0].map, "winterland");
-    assert_eq!(transport_path[0].method, "transport");
+    assert_eq!(transport_path[0].method, PathMethod::Transport);
 }

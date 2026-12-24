@@ -176,12 +176,23 @@ pub struct SafeWalkPoint {
     pub y: f32,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PathMethod {
+    Move,
+    Town,
+    Door,
+    Transport,
+    Enter,
+    Leave,
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct PathNode {
     pub map: String,
     pub x: f32,
     pub y: f32,
-    pub method: &'static str,
+    pub method: PathMethod,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spawn: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]

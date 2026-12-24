@@ -3,7 +3,6 @@ use spade::handles::{FixedFaceHandle, InnerTag};
 use spade::{Point2, PositionInTriangulation, Triangulation};
 use std::collections::{HashSet, VecDeque};
 
-use crate::PathNode;
 use crate::geometry::{
     closest_point_on_segment_in_disk_f64, closest_point_on_triangle_f64, dist_f64,
     dist_sq_point_to_segment_f64, is_point_in_triangle_f64, point_to_f64,
@@ -12,6 +11,7 @@ use crate::geometry::{
 use crate::pathfinding::{ResolvedEndpoints, ResolvedPathOptions, TerminalGoal, move_node};
 use crate::state::{Cdt, MapPoint, PathfinderState, TOWN_WARP_COST};
 use crate::walkability::{can_walk_segment_on_grid, is_walkable_face_handle, is_walkable_grid};
+use crate::{PathMethod, PathNode};
 
 fn is_valid_within_point(grid: &Cdt, q: Point2<f32>, target: (f64, f64), radius: f64) -> bool {
     dist_f64(point_to_f64(q), target) <= radius && is_walkable_grid(grid, q.x, q.y)
@@ -370,7 +370,10 @@ fn refine_within_path(
     }
 
     // Never shortcut before the final map transition or town warp.
-    let stretch_start = path.iter().rposition(|n| n.method != "move").unwrap_or(0);
+    let stretch_start = path
+        .iter()
+        .rposition(|n| n.method != PathMethod::Move)
+        .unwrap_or(0);
 
     let target_t = point_to_f64(target.point);
     let r = radius as f64;

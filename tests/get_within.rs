@@ -1,5 +1,5 @@
 use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
-use alpathfinder::{PathNode, PathOptions, Pathfinder};
+use alpathfinder::{PathMethod, PathNode, PathOptions, Pathfinder};
 
 fn dist(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let dx = bx - ax;
@@ -11,7 +11,7 @@ fn path_walk_length(path: &[PathNode], start: (f32, f32)) -> f32 {
     let mut total = 0.0;
     let mut prev = start;
     for node in path {
-        if node.method == "move" {
+        if node.method == PathMethod::Move {
             total += dist(prev.0, prev.1, node.x, node.y);
         }
         prev = (node.x, node.y);
@@ -53,7 +53,7 @@ fn test_stops_early_on_open_path() {
         .expect("Expected path on open map");
     assert_eq!(path.len(), 1);
     assert_eq!(path[0].map, "main");
-    assert_eq!(path[0].method, "move");
+    assert_eq!(path[0].method, PathMethod::Move);
     assert!((path[0].x - 60.0).abs() < 1e-3);
     assert!((path[0].y - 0.0).abs() < 1e-3);
     assert!(pf.is_walkable("main", path[0].x, path[0].y));
@@ -86,7 +86,7 @@ fn test_returns_start_when_already_within() {
     assert_eq!(path.len(), 1);
     assert_eq!(path[0].map, "main");
     assert_eq!((path[0].x, path[0].y), (10.0, 10.0));
-    assert_eq!(path[0].method, "move");
+    assert_eq!(path[0].method, PathMethod::Move);
 }
 
 #[test]
@@ -413,7 +413,7 @@ fn test_reaches_cross_map_wall_target() {
             Some(&within_opts(15.0)),
         )
         .expect("Expected cross-map path within radius");
-    assert!(path.iter().any(|n| n.method == "door"));
+    assert!(path.iter().any(|n| n.method == PathMethod::Door));
     let last = path.last().unwrap();
     assert_eq!(last.map, "end_map");
     assert!(last.x <= 41.0);
@@ -469,7 +469,7 @@ fn test_stops_at_door_arrival_within_radius() {
         .expect("Expected path ending on door arrival");
     let last = path.last().unwrap();
     assert_eq!(last.map, "end_map");
-    assert_eq!(last.method, "door");
+    assert_eq!(last.method, PathMethod::Door);
     assert_eq!((last.x, last.y), (0.0, 0.0));
 }
 
@@ -506,7 +506,11 @@ fn test_uses_town_warp_within_radius() {
             }),
         )
         .expect("Expected town warp path for small radius");
-    assert!(short_radius_path.iter().any(|n| n.method == "town"));
+    assert!(
+        short_radius_path
+            .iter()
+            .any(|n| n.method == PathMethod::Town)
+    );
     let last = short_radius_path.last().unwrap();
     assert!(dist(last.x, last.y, 50.0, 0.0) <= 15.0 + 1e-4);
     assert!(pf.is_walkable("town_map", last.x, last.y));
@@ -526,7 +530,11 @@ fn test_uses_town_warp_within_radius() {
             }),
         )
         .expect("Expected town warp landing directly within radius");
-    assert!(wide_radius_path.iter().any(|n| n.method == "town"));
+    assert!(
+        wide_radius_path
+            .iter()
+            .any(|n| n.method == PathMethod::Town)
+    );
     let last_wide = wide_radius_path.last().unwrap();
     assert_eq!((last_wide.x, last_wide.y), (0.0, 0.0));
 }
@@ -800,7 +808,7 @@ fn test_avoid_town_with_get_within() {
         .expect("Expected walkable path within radius when avoidTown is true");
 
     assert!(
-        path.iter().all(|n| n.method != "town"),
+        path.iter().all(|n| n.method != PathMethod::Town),
         "Path must not use town warp when avoidTown is true"
     );
     let last = path.last().unwrap();
@@ -923,7 +931,7 @@ fn test_leave_start_beats_local_door_detour_within() {
         .get_path_nodes("cyberland", 1995.0, 0.0, "main", 50.0, 0.0, Some(&opts))
         .expect("Expected immediate leave path within wall radius on main");
     assert_eq!(path[0].map, "main");
-    assert_eq!(path[0].method, "leave");
+    assert_eq!(path[0].method, PathMethod::Leave);
     assert!(path.iter().all(|n| n.map != "detour"));
     let last = path.last().unwrap();
     assert!(dist(last.x, last.y, 50.0, 0.0) <= 15.0 + 1e-4);

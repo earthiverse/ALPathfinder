@@ -1,5 +1,5 @@
 use alpathfinder::g::{GData, GDoor, GGeometry, GMap, GMapNpc, GNpc};
-use alpathfinder::{PathOptions, Pathfinder};
+use alpathfinder::{PathMethod, PathOptions, Pathfinder};
 use std::collections::HashMap;
 
 #[test]
@@ -94,7 +94,10 @@ fn test_cross_map_navigation_and_early_exit() {
     assert_eq!(nodes.last().unwrap().x, 50.0);
 
     // Verify door transitions are present in the path
-    let door_nodes: Vec<_> = nodes.iter().filter(|n| n.method == "door").collect();
+    let door_nodes: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.method == PathMethod::Door)
+        .collect();
     assert!(
         door_nodes.len() >= 2,
         "Expected at least 2 door transitions (A->B, B->C)"
@@ -414,7 +417,7 @@ fn test_zone_leave_ignores_origin_distance() {
     let path = pf
         .get_path_nodes("entry", 0.0, 0.0, "goal", 1500.0, 0.0, Some(&opts))
         .expect("Expected path to goal");
-    assert!(path.iter().any(|n| n.method == "leave"));
+    assert!(path.iter().any(|n| n.method == PathMethod::Leave));
 }
 
 #[test]
@@ -512,7 +515,7 @@ fn test_transporter_reach_subtracts_interaction_radius() {
     let path = pf
         .get_path_nodes("entry", 0.0, 0.0, "goal", 140.0, 0.0, Some(&opts))
         .expect("Expected path via transporter");
-    assert!(path.iter().any(|n| n.method == "transport"));
+    assert!(path.iter().any(|n| n.method == PathMethod::Transport));
 }
 
 #[test]
@@ -611,7 +614,7 @@ fn test_intermediate_map_uses_town_warp_shortcut() {
     assert!(
         town_path
             .iter()
-            .any(|n| n.map == "huge_mid" && n.method == "town")
+            .any(|n| n.map == "huge_mid" && n.method == PathMethod::Town)
     );
 
     // Check that disabling town warps switches back to slow_mid instead of walking 3000px on huge_mid
@@ -624,7 +627,7 @@ fn test_intermediate_map_uses_town_warp_shortcut() {
         .get_path_nodes("entry", 0.0, 0.0, "goal", 0.0, 0.0, Some(&avoid_town_opts))
         .expect("Expected path via slow_mid when town warp is disabled");
     assert!(walk_path.iter().any(|n| n.map == "slow_mid"));
-    assert!(walk_path.iter().all(|n| n.method != "town"));
+    assert!(walk_path.iter().all(|n| n.method != PathMethod::Town));
 }
 
 #[test]
@@ -700,7 +703,10 @@ fn test_destination_map_uses_arrival_town_warp() {
     let path = pf
         .get_path_nodes("entry", 0.0, 0.0, "goal", 5.0, 0.0, Some(&opts))
         .expect("Expected path using arrival town warp on goal");
-    assert!(path.iter().any(|n| n.map == "goal" && n.method == "town"));
+    assert!(
+        path.iter()
+            .any(|n| n.map == "goal" && n.method == PathMethod::Town)
+    );
     assert!(path.iter().all(|n| n.map != "detour"));
 
     let within_opts = PathOptions {
@@ -715,7 +721,7 @@ fn test_destination_map_uses_arrival_town_warp() {
     assert!(
         within_path
             .iter()
-            .any(|n| n.map == "goal" && n.method == "town")
+            .any(|n| n.map == "goal" && n.method == PathMethod::Town)
     );
     assert!(within_path.iter().all(|n| n.map != "detour"));
 }
@@ -878,7 +884,7 @@ fn test_matching_instances_stay_on_same_map() {
         .expect("Expected direct walk inside matching crypt instance");
     assert_eq!(same_path.len(), 1);
     assert_eq!(same_path[0].map, "crypt");
-    assert_eq!(same_path[0].method, "move");
+    assert_eq!(same_path[0].method, PathMethod::Move);
 
     // Omitting toInstance stays inside the caller's current room
     let omitted_target = PathOptions {
@@ -898,7 +904,7 @@ fn test_matching_instances_stay_on_same_map() {
         )
         .expect("Expected direct walk when target instance is omitted");
     assert_eq!(current_room_path.len(), 1);
-    assert_eq!(current_room_path[0].method, "move");
+    assert_eq!(current_room_path[0].method, PathMethod::Move);
 
     // Open-world character.in matching the map name normalizes to the default map space
     let default_space = PathOptions {
@@ -910,7 +916,7 @@ fn test_matching_instances_stay_on_same_map() {
         .get_path_nodes("cave", 0.0, 0.0, "cave", 30.0, 0.0, Some(&default_space))
         .expect("Expected direct walk when toInstance equals map name");
     assert_eq!(cave_path.len(), 1);
-    assert_eq!(cave_path[0].method, "move");
+    assert_eq!(cave_path[0].method, PathMethod::Move);
 }
 
 #[test]
@@ -961,12 +967,14 @@ fn test_distinct_instances_exit_and_reenter_map() {
 
     let door_pos = path
         .iter()
-        .position(|n| n.map == "cave" && n.method == "door")
+        .position(|n| n.map == "cave" && n.method == PathMethod::Door)
         .expect("Expected door exit out to cave");
     let enter_pos = path
         .iter()
         .position(|n| {
-            n.map == "crypt" && n.method == "enter" && n.key.as_deref() == Some("cryptkey")
+            n.map == "crypt"
+                && n.method == PathMethod::Enter
+                && n.key.as_deref() == Some("cryptkey")
         })
         .expect("Expected key entry back into crypt");
     assert!(door_pos < enter_pos);
@@ -993,12 +1001,12 @@ fn test_distinct_instances_exit_and_reenter_map() {
     assert!(
         reentered
             .iter()
-            .any(|n| n.map == "cave" && n.method == "door")
+            .any(|n| n.map == "cave" && n.method == PathMethod::Door)
     );
     assert!(
         reentered
             .iter()
-            .any(|n| n.map == "crypt" && n.method == "enter")
+            .any(|n| n.map == "crypt" && n.method == PathMethod::Enter)
     );
 
     // Missing the entrance key prevents re-entering the target instance
@@ -1136,12 +1144,12 @@ fn test_distinct_instances_pick_fastest_door_pair() {
         .expect("Expected south-wing exit and re-entry");
     let overworld_door = south_path
         .iter()
-        .find(|n| n.map == "overworld" && n.method == "door")
+        .find(|n| n.map == "overworld" && n.method == PathMethod::Door)
         .expect("Expected exit to overworld spawn 1");
     assert_eq!(overworld_door.spawn, Some(1));
     let crypt_enter = south_path
         .iter()
-        .find(|n| n.map == "twin_crypt" && n.method == "enter")
+        .find(|n| n.map == "twin_crypt" && n.method == PathMethod::Enter)
         .expect("Expected re-entry into twin_crypt spawn 1");
     assert_eq!(crypt_enter.spawn, Some(1));
 
@@ -1159,11 +1167,11 @@ fn test_distinct_instances_pick_fastest_door_pair() {
         .expect("Expected cross-wing route via overworld");
     let north_exit = cross_wing_path
         .iter()
-        .find(|n| n.map == "overworld" && n.method == "door")
+        .find(|n| n.map == "overworld" && n.method == PathMethod::Door)
         .unwrap();
     let south_enter = cross_wing_path
         .iter()
-        .find(|n| n.map == "twin_crypt" && n.method == "enter")
+        .find(|n| n.map == "twin_crypt" && n.method == PathMethod::Enter)
         .unwrap();
     assert_eq!(north_exit.spawn, Some(0));
     assert_eq!(south_enter.spawn, Some(1));
@@ -1187,8 +1195,14 @@ fn test_distinct_instances_respect_get_within() {
         .get_path_nodes("crypt", 10.0, 0.0, "crypt", 20.0, 0.0, Some(&opts))
         .expect("Expected getWithin path to exit inst_a and enter inst_b");
 
-    assert!(path.iter().any(|n| n.map == "cave" && n.method == "door"));
-    assert!(path.iter().any(|n| n.map == "crypt" && n.method == "enter"));
+    assert!(
+        path.iter()
+            .any(|n| n.map == "cave" && n.method == PathMethod::Door)
+    );
+    assert!(
+        path.iter()
+            .any(|n| n.map == "crypt" && n.method == PathMethod::Enter)
+    );
     let last = path.last().unwrap();
     assert_eq!(last.map, "crypt");
     assert!((last.x - 20.0).abs() <= 30.0 + 1e-4);

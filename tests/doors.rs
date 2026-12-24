@@ -1,5 +1,5 @@
 use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
-use alpathfinder::{PathNode, PathOptions, Pathfinder};
+use alpathfinder::{PathMethod, PathNode, PathOptions, Pathfinder};
 
 #[test]
 fn test_door_deserialization() {
@@ -160,7 +160,7 @@ fn test_omitted_keys_allows_locked_door() {
         .expect("Omitted options should allow locked doors");
     let enter_step = default_path
         .iter()
-        .find(|n| n.method == "enter")
+        .find(|n| n.method == PathMethod::Enter)
         .expect("Expected enter step into crypt");
     assert_eq!(
         enter_step,
@@ -168,7 +168,7 @@ fn test_omitted_keys_allows_locked_door() {
             map: "crypt".to_string(),
             x: 0.0,
             y: 0.0,
-            method: "enter",
+            method: PathMethod::Enter,
             spawn: Some(0),
             key: Some("cryptkey".to_string()),
         }
@@ -260,7 +260,7 @@ fn test_matching_key_unlocks_locked_door() {
     assert_eq!(path.last().unwrap().x, 30.0);
     assert!(
         path.iter()
-            .any(|n| n.method == "enter" && n.key.as_deref() == Some("cryptkey"))
+            .any(|n| n.method == PathMethod::Enter && n.key.as_deref() == Some("cryptkey"))
     );
 }
 
@@ -351,7 +351,7 @@ fn test_missing_key_reroutes_through_unlocked_detour() {
         )
         .expect("Expected direct shortcut when holding shortcut_key");
     assert!(!shortcut_path.iter().any(|n| n.map == "detour_map"));
-    assert!(shortcut_path.iter().any(|n| n.method == "enter"));
+    assert!(shortcut_path.iter().any(|n| n.method == PathMethod::Enter));
 
     let no_keys = PathOptions {
         speed: Some(80.0),
@@ -370,7 +370,7 @@ fn test_missing_key_reroutes_through_unlocked_detour() {
         )
         .expect("Expected unlocked detour when missing shortcut_key");
     assert!(detour_path.iter().any(|n| n.map == "detour_map"));
-    assert!(detour_path.iter().all(|n| n.method != "enter"));
+    assert!(detour_path.iter().all(|n| n.method != PathMethod::Enter));
 }
 
 #[test]
@@ -548,7 +548,7 @@ fn test_door_uses_door_x_and_skips_bad_spawn_from() {
         .get_path_nodes("main", 100.0, 0.0, "cave", 0.0, 0.0, None)
         .expect("Expected direct door transition at door.x");
     assert_eq!(from_door.len(), 1);
-    assert_eq!(from_door[0].method, "door");
+    assert_eq!(from_door[0].method, PathMethod::Door);
     assert_eq!(from_door[0].map, "cave");
 }
 
@@ -604,6 +604,6 @@ fn test_transporter_inside_wall_still_wires_floor_nodes() {
         .get_path_nodes("hub", 0.0, 50.0, "dest", 10.0, 20.0, None)
         .expect("Expected transport from walkable floor within 150px of wall-mounted transporter");
     assert_eq!(path.len(), 1);
-    assert_eq!(path[0].method, "transport");
+    assert_eq!(path[0].method, PathMethod::Transport);
     assert_eq!(path[0].map, "dest");
 }

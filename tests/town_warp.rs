@@ -1,5 +1,5 @@
 use alpathfinder::g::{GData, GDoor, GGeometry, GMap};
-use alpathfinder::{PathNode, PathOptions, Pathfinder};
+use alpathfinder::{PathMethod, PathNode, PathOptions, Pathfinder};
 
 #[test]
 fn test_town_warp_vs_walking() {
@@ -41,7 +41,7 @@ fn test_town_warp_vs_walking() {
         .expect("Path should be found");
 
     assert!(path.len() >= 2, "Path must contain at least 2 nodes");
-    let has_town_step = path.iter().any(|node| node.method == "town");
+    let has_town_step = path.iter().any(|node| node.method == PathMethod::Town);
     assert!(
         has_town_step,
         "Path should utilize town warp when walking takes significantly longer than 3.812s"
@@ -66,7 +66,9 @@ fn test_town_warp_vs_walking() {
         .expect("Short path should be found");
 
     assert!(
-        short_path.iter().all(|node| node.method == "move"),
+        short_path
+            .iter()
+            .all(|node| node.method == PathMethod::Move),
         "Short walk should not use town warp"
     );
 }
@@ -167,7 +169,7 @@ fn test_town_warp_skips_nearest_vertex_walk() {
                 map: "town_map".to_string(),
                 x: 0.0,
                 y: 0.0,
-                method: "town",
+                method: PathMethod::Town,
                 spawn: None,
                 key: None,
             },
@@ -175,7 +177,7 @@ fn test_town_warp_skips_nearest_vertex_walk() {
                 map: "town_map".to_string(),
                 x: 5.0,
                 y: 0.0,
-                method: "move",
+                method: PathMethod::Move,
                 spawn: None,
                 key: None,
             },
@@ -199,7 +201,7 @@ fn test_town_warp_skips_nearest_vertex_walk() {
         )
         .expect("Expected town warp within path");
     assert_eq!(within_path.len(), 1);
-    assert_eq!(within_path[0].method, "town");
+    assert_eq!(within_path[0].method, PathMethod::Town);
     assert_eq!((within_path[0].x, within_path[0].y), (0.0, 0.0));
 }
 
@@ -230,7 +232,7 @@ fn test_single_spawn_map_warps_from_offset() {
     let path = pf
         .get_path_nodes("town_map", 600.0, 600.0, "town_map", 5.0, 0.0, Some(&opts))
         .expect("Expected town warp path on single-spawn map");
-    assert_eq!(path[0].method, "town");
+    assert_eq!(path[0].method, PathMethod::Town);
 
     let within_opts = PathOptions {
         speed: Some(50.0),
@@ -248,7 +250,7 @@ fn test_single_spawn_map_warps_from_offset() {
             Some(&within_opts),
         )
         .expect("Expected town warp within path on single-spawn map");
-    assert_eq!(within_path[0].method, "town");
+    assert_eq!(within_path[0].method, PathMethod::Town);
 }
 
 #[test]
@@ -282,7 +284,7 @@ fn test_off_vertex_walk_beats_town_warp() {
     let path = pf
         .get_path_nodes("main", 0.0, 0.0, "main", 100.0, -20.0, Some(&opts))
         .expect("Expected direct corner walk without town warp");
-    assert!(path.iter().all(|n| n.method == "move"));
+    assert!(path.iter().all(|n| n.method == PathMethod::Move));
     assert!(path[0].x > 0.0);
     assert_eq!(
         (path.last().unwrap().x, path.last().unwrap().y),
@@ -369,7 +371,7 @@ fn test_cross_map_town_warp_beats_nearby_detour_door() {
         .get_path_nodes("start_map", 990.0, 0.0, "goal", 0.0, 0.0, Some(&opts))
         .expect("Expected cross-map path via initial town warp");
     assert_eq!(path[0].map, "start_map");
-    assert_eq!(path[0].method, "town");
+    assert_eq!(path[0].method, PathMethod::Town);
     assert_eq!(path[1].map, "goal");
-    assert_eq!(path[1].method, "door");
+    assert_eq!(path[1].method, PathMethod::Door);
 }

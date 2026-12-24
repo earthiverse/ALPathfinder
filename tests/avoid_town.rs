@@ -1,5 +1,5 @@
 use alpathfinder::g::{GData, GGeometry, GMap};
-use alpathfinder::{PathOptions, Pathfinder};
+use alpathfinder::{PathMethod, PathOptions, Pathfinder};
 
 #[test]
 fn test_avoid_town_option() {
@@ -40,7 +40,9 @@ fn test_avoid_town_option() {
         .expect("Path should be found");
 
     assert!(
-        path_with_town.iter().any(|node| node.method == "town"),
+        path_with_town
+            .iter()
+            .any(|node| node.method == PathMethod::Town),
         "Path should utilize town warp when avoidTown is false"
     );
 
@@ -62,7 +64,9 @@ fn test_avoid_town_option() {
         .expect("Path should be found with avoidTown");
 
     assert!(
-        path_avoid_town.iter().all(|node| node.method != "town"),
+        path_avoid_town
+            .iter()
+            .all(|node| node.method != PathMethod::Town),
         "Path must not use town warp when avoidTown is true"
     );
 }
@@ -116,7 +120,9 @@ fn test_avoid_town_blocks_graph_town_edges() {
         .expect("Path with town warp should be found");
 
     assert!(
-        path_with_town.iter().any(|node| node.method == "town"),
+        path_with_town
+            .iter()
+            .any(|node| node.method == PathMethod::Town),
         "Path should utilize town warp when avoidTown is false"
     );
 
@@ -137,7 +143,9 @@ fn test_avoid_town_blocks_graph_town_edges() {
         .expect("Path routing around wall should be found when avoidTown is true");
 
     assert!(
-        path_avoid_town.iter().all(|node| node.method != "town"),
+        path_avoid_town
+            .iter()
+            .all(|node| node.method != PathMethod::Town),
         "Graph path must not use town warp when avoidTown is true"
     );
     assert_eq!(path_avoid_town.last().unwrap().x, 5.0);
@@ -181,7 +189,7 @@ fn test_zone_maps_disallow_town_warp() {
         .expect("Path in zone_cave should be found");
 
     assert!(
-        path.iter().all(|node| node.method != "town"),
+        path.iter().all(|node| node.method != PathMethod::Town),
         "zone_ maps should never utilize town warp"
     );
 
@@ -202,7 +210,9 @@ fn test_zone_maps_disallow_town_warp() {
         .expect("getWithin path in zone_cave should be found");
 
     assert!(
-        within_path.iter().all(|node| node.method != "town"),
+        within_path
+            .iter()
+            .all(|node| node.method != PathMethod::Town),
         "zone_ maps should never utilize town warp with getWithin"
     );
 }

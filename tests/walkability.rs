@@ -1,5 +1,5 @@
 use alpathfinder::g::{GData, GGeometry, GMap};
-use alpathfinder::{PathOptions, Pathfinder};
+use alpathfinder::{PathMethod, PathOptions, Pathfinder};
 
 #[test]
 fn test_rejects_wall_interior_points() {
@@ -160,7 +160,7 @@ fn test_allows_walk_to_wall_boundary() {
         .expect("Expected direct path to walkable wall boundary");
     assert_eq!(path.len(), 1);
     assert_eq!((path[0].x, path[0].y), (41.0, 0.0));
-    assert_eq!(path[0].method, "move");
+    assert_eq!(path[0].method, PathMethod::Move);
 
     assert!(!pf.can_walk_path("main", 0.0, 0.0, 42.0, 0.0));
     assert!(!pf.can_walk_path("main", 41.0, 0.0, 59.0, 0.0));

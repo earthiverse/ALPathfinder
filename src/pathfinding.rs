@@ -13,7 +13,7 @@ use crate::state::{
     PathfinderState, TOWN_WARP_COST, TRANSPORT_COST,
 };
 use crate::walkability::{can_walk_on_map, is_walkable_face_handle, is_walkable_vertex_handle};
-use crate::{PathNode, PathOptions};
+use crate::{PathMethod, PathNode, PathOptions};
 
 const NO_PARENT: u32 = u32::MAX;
 const VIRTUAL_GOAL: u32 = u32::MAX;
@@ -206,7 +206,7 @@ pub(crate) fn move_node(target: MapPoint<'_>) -> PathNode {
         map: target.map.to_string(),
         x: target.point.x,
         y: target.point.y,
-        method: "move",
+        method: PathMethod::Move,
         spawn: None,
         key: None,
     }
@@ -1040,13 +1040,13 @@ fn path_travel_cost(
 
     for node in path {
         let step_cost = match node.method {
-            "move" => {
+            PathMethod::Move => {
                 let step_dist = dist_points_f32(cur_point, Point2::new(node.x, node.y));
                 step_dist / rules.base_speed
             }
-            "town" => TOWN_WARP_COST,
-            "transport" => TRANSPORT_COST,
-            "door" => {
+            PathMethod::Town => TOWN_WARP_COST,
+            PathMethod::Transport => TRANSPORT_COST,
+            PathMethod::Door => {
                 let mut cost = DOOR_COST;
                 if !rules.is_bank_endpoint {
                     let source_is_bank = state
@@ -1063,9 +1063,8 @@ fn path_travel_cost(
                 }
                 cost
             }
-            "enter" => ENTER_COST,
-            "leave" => LEAVE_COST,
-            _ => 0.0,
+            PathMethod::Enter => ENTER_COST,
+            PathMethod::Leave => LEAVE_COST,
         };
         total += step_cost;
         cur_map = node.map.as_str();
@@ -1086,7 +1085,7 @@ fn simplify_path(
 
     let mut lead_moves = 0;
     while lead_moves < path.len()
-        && path[lead_moves].method == "move"
+        && path[lead_moves].method == PathMethod::Move
         && path[lead_moves].map == origin.map
     {
         lead_moves += 1;
@@ -1096,7 +1095,7 @@ fn simplify_path(
         0
     } else if path
         .get(lead_moves)
-        .is_some_and(|n| n.method == "town" || n.method == "leave")
+        .is_some_and(|n| matches!(n.method, PathMethod::Town | PathMethod::Leave))
     {
         // Skip walking on the starting map right before a town warp or map leave
         lead_moves
@@ -1137,7 +1136,7 @@ fn simplify_path(
 
         let mut walk_end = i;
         while walk_end + 1 < path.len()
-            && path[walk_end + 1].method == "move"
+            && path[walk_end + 1].method == PathMethod::Move
             && path[walk_end + 1].map == from_node.map
         {
             walk_end += 1;
@@ -1158,14 +1157,7 @@ fn simplify_path(
             }
         }
 
-        let mut next_node = path[furthest].clone();
-
-        // If we skipped nodes, we are just moving to this node directly
-        if furthest > i + 1 {
-            next_node.method = "move";
-            next_node.spawn = None;
-            next_node.key = None;
-        }
+        let next_node = path[furthest].clone();
         simplified.push(next_node);
         i = furthest;
     }
@@ -1234,12 +1226,12 @@ fn build_path(
             x: node.point.x,
             y: node.point.y,
             method: match edge {
-                Some(Edge::Town) => "town",
-                Some(Edge::Door(_)) => "door",
-                Some(Edge::Transport(_)) => "transport",
-                Some(Edge::Enter(_)) => "enter",
-                Some(Edge::Leave(_)) => "leave",
-                _ => "move",
+                Some(Edge::Town) => PathMethod::Town,
+                Some(Edge::Door(_)) => PathMethod::Door,
+                Some(Edge::Transport(_)) => PathMethod::Transport,
+                Some(Edge::Enter(_)) => PathMethod::Enter,
+                Some(Edge::Leave(_)) => PathMethod::Leave,
+                _ => PathMethod::Move,
             },
             spawn: match edge {
                 Some(Edge::Door(spawn) | Edge::Transport(spawn) | Edge::Leave(spawn)) => {
