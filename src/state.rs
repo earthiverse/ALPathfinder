@@ -195,7 +195,7 @@ impl PathfinderState {
             map_indices: HashMap::with_hasher(FxBuildHasher),
             free_map_ids: Vec::new(),
             map_distances: Vec::new(),
-            topology_dirty: true,
+            topology_dirty: false,
             cheat_paths: Vec::new(),
             transporter_places: None,
         }
@@ -212,7 +212,7 @@ impl PathfinderState {
         self.map_indices.clear();
         self.free_map_ids.clear();
         self.map_distances.clear();
-        self.topology_dirty = true;
+        self.topology_dirty = false;
         self.transporter_places = None;
     }
 
@@ -338,24 +338,15 @@ impl PathfinderState {
     }
 }
 
-pub(crate) static STATE: LazyLock<RwLock<PathfinderState>> =
-    LazyLock::new(|| RwLock::new(PathfinderState::new()));
+pub(crate) static DEFAULT_PATHFINDER: LazyLock<RwLock<crate::Pathfinder>> =
+    LazyLock::new(|| RwLock::new(crate::Pathfinder::new()));
 
-pub(crate) fn read_state() -> RwLockReadGuard<'static, PathfinderState> {
-    STATE.read().unwrap_or_else(|e| e.into_inner())
+pub(crate) fn read_default_pathfinder() -> RwLockReadGuard<'static, crate::Pathfinder> {
+    DEFAULT_PATHFINDER.read().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn write_state() -> RwLockWriteGuard<'static, PathfinderState> {
-    STATE.write().unwrap_or_else(|e| e.into_inner())
-}
-
-pub(crate) fn read_state_with_topology() -> RwLockReadGuard<'static, PathfinderState> {
-    let read = read_state();
-    if read.topology_dirty {
-        drop(read);
-        write_state().ensure_map_topology();
-        read_state()
-    } else {
-        read
-    }
+pub(crate) fn write_default_pathfinder() -> RwLockWriteGuard<'static, crate::Pathfinder> {
+    DEFAULT_PATHFINDER
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
 }
