@@ -1,4 +1,4 @@
-use clipper2_rust::{ClipType, Clipper64, FillRule, PathType, Paths64, Point};
+use clipper2_rust::{ClipType, Clipper64, FillRule, Paths64, Point};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use spade::handles::{FixedDirectedEdgeHandle, FixedVertexHandle};
 use spade::{
@@ -104,14 +104,14 @@ struct PendingDoor {
 }
 
 fn build_wall_polygons(geometry: &GGeometry) -> Paths64 {
-    let mut clip = Clipper64::new();
-    let mut rect_buf = vec![Point::new(0_i64, 0_i64); 4];
+    let mut subjects = Paths64::new();
     let mut add_wall_rect = |x_from: i64, x_to: i64, y_from: i64, y_to: i64| {
-        rect_buf[0] = Point::new(x_from, y_from);
-        rect_buf[1] = Point::new(x_to, y_from);
-        rect_buf[2] = Point::new(x_to, y_to);
-        rect_buf[3] = Point::new(x_from, y_to);
-        clip.base.add_path(&rect_buf, PathType::Subject, false);
+        subjects.push(vec![
+            Point::new(x_from, y_from),
+            Point::new(x_to, y_from),
+            Point::new(x_to, y_to),
+            Point::new(x_from, y_to),
+        ]);
     };
 
     if let Some(v) = &geometry.y_lines {
@@ -142,6 +142,8 @@ fn build_wall_polygons(geometry: &GGeometry) -> Paths64 {
         }
     }
 
+    let mut clip = Clipper64::new();
+    clip.add_subject(&subjects);
     let mut sol = Paths64::new();
     clip.execute(ClipType::Union, FillRule::NonZero, &mut sol, None);
     sol
