@@ -190,6 +190,8 @@ test("types match exported WASM functions", () => {
   assert.match(dts, /keys\?:\s*ItemKey\[\];/);
   assert.match(dts, /fromInstance\?:\s*string;/);
   assert.match(dts, /toInstance\?:\s*string;/);
+  assert.match(dts, /export class Pathfinder \{/);
+  assert.match(dts, /free\(\): void;/);
   assert.doesNotMatch(dts, /"unknown"/);
 });
 
@@ -604,6 +606,60 @@ test("clear resets loaded map state", () => {
 
   assert.equal(ALPathfinder.isWalkable("main", 0, 0), false);
   assert.equal(ALPathfinder.canWalkPath("main", 0, 0, 120, 0), false);
+});
+
+test("Pathfinder instances keep isolated state", () => {
+  const g = createFixtureG();
+  ALPathfinder.prepare(g, ["cave"]);
+
+  const pfA = new ALPathfinder.Pathfinder();
+  const pfB = new ALPathfinder.Pathfinder();
+  try {
+    pfA.prepare(g);
+    pfA.addCheatPath("main", 0, 0, 120, 0);
+    assert.equal(pfB.prepareMap(g, "main"), true);
+
+    assert.equal(pfA.isWalkable("cave", 0, 0), true);
+    assert.equal(pfB.isWalkable("cave", 0, 0), false);
+    assert.equal(ALPathfinder.isWalkable("cave", 0, 0), false);
+
+    assert.equal(pfA.canWalkPath("main", 0, 0, 120, 0), true);
+    assert.equal(pfB.canWalkPath("main", 0, 0, 120, 0), false);
+    assert.equal(ALPathfinder.canWalkPath("main", 0, 0, 120, 0), false);
+
+    const bridgedPath = pfA.getPath("main", 0, 0, "main", 120, 0, {
+      avoidTown: true,
+    });
+    assert.notEqual(bridgedPath, null);
+    assert.equal(
+      pfB.getPath("main", 0, 0, "main", 120, 0, { avoidTown: true }),
+      null,
+    );
+
+    assert.deepEqual(pfB.findClosestWalkable("main", 46, 0), {
+      map: "main",
+      x: 41,
+      y: 0,
+    });
+    assert.deepEqual(pfB.getSafeWalkTo("main", 0, 0, 100, 0), {
+      map: "main",
+      x: 41,
+      y: 0,
+    });
+
+    pfA.removeMap("cave");
+    assert.equal(pfA.isWalkable("cave", 0, 0), false);
+
+    ALPathfinder.clear();
+    assert.equal(ALPathfinder.isWalkable("main", 0, 0), false);
+    assert.equal(pfB.isWalkable("main", 0, 0), true);
+
+    pfB.clear();
+    assert.equal(pfB.isWalkable("main", 0, 0), false);
+  } finally {
+    pfA.free();
+    pfB.free();
+  }
 });
 
 test("live data.js prepares world routes", async (t) => {

@@ -103,7 +103,53 @@ export function prepare(g: GData, exclude_maps?: MapKey[]): void;
 
 export function prepareMap(g: GData, map: MapKey): boolean;
 
-export function removeMap(map: MapKey): void;"#;
+export function removeMap(map: MapKey): void;
+
+export class Pathfinder {
+  constructor();
+  free(): void;
+  addCheatPath(
+    map: MapKey,
+    x_from: number,
+    y_from: number,
+    x_to: number,
+    y_to: number,
+  ): void;
+  canWalkPath(
+    map: MapKey,
+    x_from: number,
+    y_from: number,
+    x_to: number,
+    y_to: number,
+  ): boolean;
+  clear(): void;
+  findClosestWalkable(
+    map: MapKey,
+    x: number,
+    y: number,
+    maxDistance?: number,
+  ): SafeWalkPoint | null;
+  getPath(
+    map_from: MapKey,
+    x_from: number,
+    y_from: number,
+    map_to: MapKey,
+    x_to: number,
+    y_to: number,
+    options?: PathOptions,
+  ): PathNode[] | null;
+  getSafeWalkTo(
+    map: MapKey,
+    x_from: number,
+    y_from: number,
+    x_to: number,
+    y_to: number,
+  ): SafeWalkPoint | null;
+  isWalkable(map: MapKey, x: number, y: number): boolean;
+  prepare(g: GData, exclude_maps?: MapKey[]): void;
+  prepareMap(g: GData, map: MapKey): boolean;
+  removeMap(map: MapKey): void;
+}"#;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct PathOptions {

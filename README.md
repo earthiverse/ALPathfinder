@@ -81,6 +81,20 @@ const path = ALPathfinder.getPath(character.map, character.x, character.y, "spoo
 });
 ```
 
+### Isolated `Pathfinder` Instances
+
+The top-level functions share one default pathfinder instance. If you need separate loaded map sets or cheat paths inside the same Node.js process, construct independent `Pathfinder` instances (calling `.free()` if you discard temporary instances):
+
+```js
+const customPathfinder = new ALPathfinder.Pathfinder();
+customPathfinder.prepare(parent.G, ["test"]);
+customPathfinder.addCheatPath("main", 0, 0, 100, 0);
+
+const path = customPathfinder.getPath("main", 0, 0, "main", 100, 0, {
+  speed: character.speed,
+});
+```
+
 ## Development
 
 ### Build
