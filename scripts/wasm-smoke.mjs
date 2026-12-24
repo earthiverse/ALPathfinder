@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
@@ -7,6 +7,11 @@ import * as ALPathfinder from "../pkg/alpathfinder.js";
 
 const pkgJsonUrl = new URL("../pkg/package.json", import.meta.url);
 const pkgDtsUrl = new URL("../pkg/alpathfinder.d.ts", import.meta.url);
+const pkgSnippetsUrl = new URL("../pkg/snippets/", import.meta.url);
+const webJsUrl = new URL("../pkg/web/alpathfinder.js", import.meta.url);
+const webDtsUrl = new URL("../pkg/web/alpathfinder.d.ts", import.meta.url);
+const webWasmUrl = new URL("../pkg/web/alpathfinder_bg.wasm", import.meta.url);
+const webPkgJsonUrl = new URL("../pkg/web/package.json", import.meta.url);
 const liveDataUrl = "https://adventure.land/data.js";
 const liveCachePath = join(tmpdir(), "alpathfinder-adventureland-data.js");
 // Reuse the downloaded data.js file for 24 hours across local test runs
@@ -172,7 +177,7 @@ beforeEach(() => {
   ALPathfinder.clear();
 });
 
-test("package declares typed-adventureland peer dependency", () => {
+test("package declares peer dependency, engines, exports, and files", () => {
   const pkgRaw = readFileSync(pkgJsonUrl, "utf8");
   const pkg = JSON.parse(pkgRaw);
 
@@ -180,6 +185,55 @@ test("package declares typed-adventureland peer dependency", () => {
   assert.deepEqual(pkg.peerDependencies, {
     "typed-adventureland": ">=0.0.57",
   });
+  assert.deepEqual(pkg.engines, { node: ">=18" });
+  assert.equal(pkg.exports["."].node.default, "./alpathfinder.js");
+  assert.equal(pkg.exports["."].browser.default, "./web/alpathfinder.js");
+  assert.equal(pkg.exports["./web"].default, "./web/alpathfinder.js");
+  assert.ok(pkg.files.includes("snippets"));
+  assert.ok(pkg.files.includes("web"));
+
+  const webPkg = JSON.parse(readFileSync(webPkgJsonUrl, "utf8"));
+  assert.deepEqual(webPkg, { type: "module" });
+
+  // Node CJS snippets must not contain ESM export syntax so Node 18/20 require() works
+  for (const dirEntry of readdirSync(pkgSnippetsUrl)) {
+    const snippetDir = new URL(`${dirEntry}/`, pkgSnippetsUrl);
+    for (const fileEntry of readdirSync(snippetDir)) {
+      if (!fileEntry.endsWith(".js")) {
+        continue;
+      }
+      const snippetSrc = readFileSync(new URL(fileEntry, snippetDir), "utf8");
+      assert.doesNotMatch(snippetSrc, /^export\s+/m);
+      assert.match(snippetSrc, /module\.exports\s*=/);
+    }
+  }
+});
+
+test("browser ESM target loads and computes paths", async () => {
+  const webDts = readFileSync(webDtsUrl, "utf8");
+  assert.match(webDts, /export default function __wbg_init\s*\(/);
+  assert.match(webDts, /export class Pathfinder \{/);
+
+  const webMod = await import(webJsUrl.href);
+  const wasmBytes = readFileSync(webWasmUrl);
+  await webMod.default({ module_or_path: wasmBytes });
+
+  const pf = new webMod.Pathfinder();
+  try {
+    pf.prepare(createFixtureG());
+    assert.equal(pf.isWalkable("main", 0, 0), true);
+    assert.equal(pf.isWalkable("main", 50, 0), false);
+    const path = pf.getPath("main", 0, 0, "cave", 10, 10, { speed: 60 });
+    assert.notEqual(path, null);
+    assert.deepEqual(path.at(-1), {
+      map: "cave",
+      x: 10,
+      y: 10,
+      method: "move",
+    });
+  } finally {
+    pf.free();
+  }
 });
 
 test("types match exported WASM functions", () => {
