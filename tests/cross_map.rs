@@ -1207,3 +1207,96 @@ fn test_distinct_instances_respect_get_within() {
     assert_eq!(last.map, "crypt");
     assert!((last.x - 20.0).abs() <= 30.0 + 1e-4);
 }
+
+#[test]
+fn test_distinct_instances_use_same_map_portal_before_exit() {
+    let mut g = GData::default();
+
+    // Wing A at x = 0 has a plain same-map portal to Wing B at x = 2000 (separated by a wall),
+    // and Wing B has the only exit door back to cave so instance switching must take the portal first
+    g.maps.insert(
+        "cave".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0]].into_boxed_slice(),
+            doors: vec![GDoor {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                map_to: "dungeon".to_string(),
+                spawn_to: 0,
+                spawn_from: 0,
+                requires_key: true,
+                key: Some("cryptkey".to_string()),
+            }],
+            ..Default::default()
+        },
+    );
+    g.geometry.insert("cave".to_string(), GGeometry::default());
+
+    g.maps.insert(
+        "dungeon".to_string(),
+        GMap {
+            spawns: vec![[0.0, 0.0], [2000.0, 0.0]].into_boxed_slice(),
+            doors: vec![
+                GDoor {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                    map_to: "dungeon".to_string(),
+                    spawn_to: 1,
+                    spawn_from: 0,
+                    requires_key: false,
+                    key: None,
+                },
+                GDoor {
+                    x: 2000.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                    map_to: "cave".to_string(),
+                    spawn_to: 0,
+                    spawn_from: 1,
+                    requires_key: false,
+                    key: None,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    g.geometry.insert(
+        "dungeon".to_string(),
+        GGeometry {
+            x_lines: Some(vec![[1000, -200, 200]]),
+            ..Default::default()
+        },
+    );
+
+    let mut pf = Pathfinder::new();
+    pf.prepare_data(&g, &[]);
+
+    let opts = PathOptions {
+        avoid_town: Some(true),
+        from_instance: Some("inst_a".to_string()),
+        to_instance: Some("inst_b".to_string()),
+        keys: Some(vec!["cryptkey".to_string()]),
+        ..Default::default()
+    };
+    let path = pf
+        .get_path_nodes("dungeon", 0.0, 0.0, "dungeon", 0.0, 0.0, Some(&opts))
+        .expect("Expected route using same-map portal to reach dungeon exit");
+    let portal_pos = path
+        .iter()
+        .position(|n| n.map == "dungeon" && n.method == PathMethod::Door && n.spawn == Some(1))
+        .expect("Expected same-map portal to spawn 1");
+    let exit_pos = path
+        .iter()
+        .position(|n| n.map == "cave" && n.method == PathMethod::Door)
+        .expect("Expected exit door to cave");
+    let enter_pos = path
+        .iter()
+        .position(|n| n.map == "dungeon" && n.method == PathMethod::Enter)
+        .expect("Expected key entry into inst_b");
+    assert!(portal_pos < exit_pos && exit_pos < enter_pos);
+}
